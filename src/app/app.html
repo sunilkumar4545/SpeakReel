@@ -1,0 +1,123 @@
+<div class="global-bg" [style.background-image]="'url(&quot;' + bgImages[currentBgIndex()] + '&quot;)'"></div>
+<div class="app-container">
+  <!-- HEADER -->
+  <header class="navbar">
+    <h1>SpeakReel</h1>
+    <p class="subtitle">Zero-budget Teleprompter & Recording</p>
+  </header>
+
+  <main class="content">
+    
+    <!-- INPUT MODE -->
+    <div class="panel input-panel" *ngIf="mode() === 'input'">
+      <!-- Left Side: Custom Script -->
+      <div class="input-panel-left">
+        <div class="form-group">
+          <label for="scriptText">Your Script:</label>
+          <textarea id="scriptText" class="form-control" rows="10" 
+            [ngModel]="scriptText()" (ngModelChange)="scriptText.set($event)"></textarea>
+        </div>
+        
+        <div class="settings-row">
+          <div class="form-group range-group">
+            <label for="fontSize">Font Size ({{fontSize()}}px)</label>
+            <input type="range" id="fontSize" min="20" max="80" step="1" 
+                   [ngModel]="fontSize()" (ngModelChange)="fontSize.set($event)">
+          </div>
+          
+          <div class="form-group range-group">
+            <label for="scrollSpeed">Scroll Speed ({{scrollSpeed()}})</label>
+            <input type="range" id="scrollSpeed" min="0.5" max="10" step="0.5" 
+                   [ngModel]="scrollSpeed()" (ngModelChange)="scrollSpeed.set($event)">
+          </div>
+        </div>
+        
+        <button class="btn btn-primary btn-large" (click)="startCustomTake()">Start Custom Take</button>
+      </div>
+
+      <div class="vertical-divider-or">
+        <span>OR</span>
+      </div>
+
+      <!-- Right Side: Challenge -->
+      <div class="input-panel-right">
+        <div class="challenge-section">
+          <h3>Tongue Twister Challenge</h3>
+          <p>Test your clarity & speed with a random tongue twister! We'll auto-set the text and start.</p>
+          <button class="btn btn-secondary btn-large" (click)="startTongueTwister()">Twist My Tongue</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RECORDING MODE -->
+    <div class="recording-panel full-screen-mode" *ngIf="mode() === 'recording'">
+      <div class="recording-container">
+        <!-- Hidden video element for webcam -->
+        <video #cameraVideo class="hidden"></video>
+        
+        <!-- Visible canvas for composed layout -->
+        <canvas #mergedCanvas class="recording-canvas"></canvas>
+        
+        <!-- COUNTDOWN OVERLAY -->
+        <div class="countdown-overlay" *ngIf="recordingState() === 'countdown'">
+          <span>{{ countdown() }}</span>
+        </div>
+
+        <div class="recording-controls">
+          <div class="recording-indicator" *ngIf="recordingState() === 'recording'">
+            <span class="pulse-dot"></span> Recording
+          </div>
+          <div class="recording-indicator paused" *ngIf="recordingState() === 'paused'">
+            Paused
+          </div>
+          <div class="recording-indicator getting-ready" *ngIf="recordingState() === 'countdown'">
+            Get Ready
+          </div>
+
+          <div class="score-indicator" *ngIf="maxSpeechScore() > 0">
+            <span class="score-icon">🎯</span> {{ speechScore() }} / {{ maxSpeechScore() }} Match
+          </div>
+
+          <div class="live-transcript" *ngIf="liveTranscript() && recordingState() === 'recording'">
+            🎤 "...{{ liveTranscript() }}"
+          </div>
+          
+          <div class="action-buttons">
+            <button class="btn btn-secondary" (click)="goHome()">Exit</button>
+            <button class="btn btn-secondary" (click)="togglePause()" [disabled]="recordingState() === 'countdown'">
+              {{ recordingState() === 'paused' ? 'Resume' : 'Pause' }}
+            </button>
+            <button class="btn btn-warning" (click)="restartTake()">Retake</button>
+            <button class="btn btn-danger" (click)="stopTake()" [disabled]="recordingState() === 'countdown'">Stop</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- PREVIEW MODE -->
+    <div class="panel preview-panel" *ngIf="mode() === 'preview'">
+      <h2>Review Your Take</h2>
+      <div class="take-score" *ngIf="maxSpeechScore() > 0">
+        <p>Reading Accuracy: <strong>{{ scorePercentage }}%</strong> ({{ speechScore() }}/{{ maxSpeechScore() }} words)</p>
+      </div>
+      
+      <div class="preview-script-box">
+        <h3>{{ isTongueTwister() ? 'Tongue Twister' : 'Your Script' }}</h3>
+        <p>{{ isTongueTwister() ? tongueTwisterText() : scriptText() }}</p>
+      </div>
+
+      <div class="preview-container">
+        <video *ngIf="videoUrl()" [src]="videoUrl()" controls class="preview-video"></video>
+      </div>
+      
+      <div class="action-buttons">
+        <button class="btn btn-secondary" (click)="goHome()">Home / Settings</button>
+        <button class="btn btn-warning" (click)="retake()">New Take</button>
+        <a *ngIf="videoUrl()" [href]="videoUrl()" download="speakreel-take.webm" class="btn btn-success">
+          Download HD Video
+        </a>
+      </div>
+    </div>
+
+  </main>
+</div>
