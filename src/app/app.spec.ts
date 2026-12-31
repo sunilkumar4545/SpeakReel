@@ -95,12 +95,26 @@ describe('App', () => {
     const fixture = TestBed.createComponent(App);
     const app = fixture.componentInstance as any;
 
-    app.currentInterimRaw = 'Hi Vikram thanks for making time today';
+    app.committedSegments = ['I live on a small street'];
+    app.sessionFinals = ['near the river'];
+    app.sessionInterim = 'on the corner there is a bakery';
     app.finalizeTranscript();
-    expect(app.recordedTranscript()).toBe('Hi Vikram thanks for making time today');
+    expect(app.recordedTranscript()).toBe(
+      'I live on a small street near the river on the corner there is a bakery'
+    );
 
     // Simulate mediaRecorder.onstop firing after stopTake already finalized
     app.finalizeTranscript();
-    expect(app.recordedTranscript()).toBe('Hi Vikram thanks for making time today');
+    expect(app.recordedTranscript()).toBe(
+      'I live on a small street near the river on the corner there is a bakery'
+    );
+  });
+
+  it('should persist speech recognition language selection', () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    app.setSpeechLang('en-US');
+    expect(app.speechLang()).toBe('en-US');
+    expect(localStorage.getItem('speakreel-settings')).toContain('"en-US"');
   });
 });

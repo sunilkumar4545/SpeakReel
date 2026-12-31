@@ -27,6 +27,11 @@ export interface ScriptTemplate {
   content: string;
 }
 
+export interface SpeechLangOption {
+  code: string;
+  label: string;
+}
+
 export interface DiffToken {
   word: string;
   status: 'match' | 'missed' | 'extra';
@@ -115,6 +120,11 @@ Thanks for watching, and I'll see you in the next recording.`,
 })
 export class App implements OnInit, OnDestroy {
   readonly templates = SCRIPT_TEMPLATES;
+  readonly speechLanguages: SpeechLangOption[] = [
+    { code: 'en-US', label: 'EN-US' },
+    { code: 'en-IN', label: 'EN-IN' },
+    { code: 'en-GB', label: 'EN-GB' },
+  ];
   readonly difficulties: DifficultyFilter[] = ['All', 'Easy', 'Medium', 'Hard'];
   readonly ringCircumference = RING_CIRCUMFERENCE;
 
@@ -142,6 +152,7 @@ export class App implements OnInit, OnDestroy {
   countdownDuration = signal<0 | 3 | 5>(3);
   mirrorCamera = signal(true);
   voiceStopEnabled = signal(true);
+  speechLang = signal('en-IN');
 
   // Active recording snapshot
   isTongueTwister = signal(false);
@@ -171,6 +182,8 @@ export class App implements OnInit, OnDestroy {
   liveTranscript = signal('');
   recordedTranscript = signal('');
   speechSupported = signal(true);
+  speechStatus = signal<'idle' | 'listening' | 'error'>('idle');
+  speechError = signal<string | null>(null);
   videoUrl = signal<string | null>(null);
 
   readonly comparisonOriginalText = computed(() => {
@@ -278,12 +291,13 @@ export class App implements OnInit, OnDestroy {
   private mediaRecorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
   private recognition: any = null;
+  private recognitionRestartTimer: ReturnType<typeof setTimeout> | null = null;
+  private recognitionFatalError = false;
   private expectedWords: string[] = [];
-  private finalTranscriptSegments: string[] = [];
-  private currentInterimRaw = '';
+  private committedSegments: string[] = [];
+  private sessionFinals: string[] = [];
+  private sessionInterim = '';
   private hasFinalizedTranscript = false;
-  private lastFinalScriptIndex = 0;
-  private lastFinalScore = 0;
   private hasScriptEnded = false;
   private isRetrying = false;
   private isExiting = false;
@@ -394,6 +408,7 @@ export class App implements OnInit, OnDestroy {
         }
         if (typeof s.mirrorCamera === 'boolean') this.mirrorCamera.set(s.mirrorCamera);
         if (typeof s.voiceStopEnabled === 'boolean') this.voiceStopEnabled.set(s.voiceStopEnabled);
+        if (typeof s.speechLang === 'string' && s.speechLang) this.speechLang.set(s.speechLang);
       }
     } catch {
       // Ignore corrupted localStorage
@@ -412,6 +427,7 @@ export class App implements OnInit, OnDestroy {
           countdownDuration: this.countdownDuration(),
           mirrorCamera: this.mirrorCamera(),
           voiceStopEnabled: this.voiceStopEnabled(),
+          speechLang: this.speechLang(),
         })
       );
     } catch {
@@ -460,6 +476,11 @@ export class App implements OnInit, OnDestroy {
 
   toggleVoiceStop(): void {
     this.voiceStopEnabled.update((v) => !v);
+    this.saveSettings();
+  }
+
+  setSpeechLang(code: string): void {
+    this.speechLang.set(code);
     this.saveSettings();
   }
 
@@ -810,8 +831,12 @@ export class App implements OnInit, OnDestroy {
     this.maxSpeechScore.set(0);
     this.liveTranscript.set('');
     this.recordedTranscript.set('');
-    this.finalTranscriptSegments = [];
-    this.currentInterimRaw = '';
+    this.speechStatus.set('idle');
+    this.speechError.set(null);
+    this.committedSegments = [];
+    this.sessionFinals = [];
+    this.sessionInterim = '';
+    this.recognitionFatalError = false;
     this.hasFinalizedTranscript = false;
     this.hasScriptEnded = false;
     this.configureCanvasAndText(true);
@@ -879,18 +904,14 @@ export class App implements OnInit, OnDestroy {
     if (this.recordingState() === 'recording') {
       if (this.mediaRecorder?.state === 'recording') this.mediaRecorder.pause();
       this.recordingState.set('paused');
-      this.flushInterimToFinal();
+      this.commitCurrentSession();
       this.liveTranscript.set('');
-      try {
-        this.recognition?.stop();
-      } catch {}
+      this.stopSpeechRecognition();
     } else if (this.recordingState() === 'paused') {
       if (this.mediaRecorder?.state === 'paused') this.mediaRecorder.resume();
       this.recordingState.set('recording');
       this.lastFrameTime = performance.now();
-      try {
-        this.recognition?.start();
-      } catch {}
+      this.launchRecognitionSession();
     }
   }
 
@@ -937,8 +958,12 @@ export class App implements OnInit, OnDestroy {
     this.maxSpeechScore.set(0);
     this.liveTranscript.set('');
     this.recordedTranscript.set('');
-    this.finalTranscriptSegments = [];
-    this.currentInterimRaw = '';
+    this.speechStatus.set('idle');
+    this.speechError.set(null);
+    this.committedSegments = [];
+    this.sessionFinals = [];
+    this.sessionInterim = '';
+    this.recognitionFatalError = false;
     this.hasFinalizedTranscript = false;
     this.recordingSeconds.set(0);
     this.mode.set('input');
@@ -1368,19 +1393,31 @@ export class App implements OnInit, OnDestroy {
     };
   }
 
-  private flushInterimToFinal(): void {
-    const trimmed = this.currentInterimRaw.trim();
-    if (trimmed) {
-      this.finalTranscriptSegments.push(trimmed);
-      this.currentInterimRaw = '';
+  private commitCurrentSession(): void {
+    if (this.sessionFinals.length > 0) {
+      this.committedSegments.push(...this.sessionFinals);
+      this.sessionFinals = [];
     }
+    const interim = this.sessionInterim.trim();
+    if (interim) {
+      this.committedSegments.push(interim);
+      this.sessionInterim = '';
+    }
+  }
+
+  private getCombinedTranscript(): string {
+    return [...this.committedSegments, ...this.sessionFinals, this.sessionInterim.trim()]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   private finalizeTranscript(): void {
     if (this.hasFinalizedTranscript) return;
     this.hasFinalizedTranscript = true;
-    this.flushInterimToFinal();
-    let full = this.finalTranscriptSegments.join(' ').replace(/\s+/g, ' ').trim();
+    this.commitCurrentSession();
+    let full = this.committedSegments.join(' ').replace(/\s+/g, ' ').trim();
     if (this.voiceStopEnabled()) {
       full = full
         .replace(/\b(video recording stop|recording stop|stop the recording|stop recording)\b[.!?]*\s*$/i, '')
@@ -1407,69 +1444,75 @@ export class App implements OnInit, OnDestroy {
 
     this.maxSpeechScore.set(this.expectedWords.length);
     this.speechScore.set(0);
-    this.lastFinalScore = 0;
-    this.lastFinalScriptIndex = 0;
+    this.speechError.set(null);
+    this.recognitionFatalError = false;
 
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
       this.speechSupported.set(false);
+      this.speechStatus.set('error');
+      this.speechError.set(
+        'Speech recognition is not supported in this browser. Try Chrome or Edge.'
+      );
       return;
     }
 
+    this.launchRecognitionSession();
+  }
+
+  private launchRecognitionSession(): void {
+    if (this.recognitionFatalError || this.recordingState() !== 'recording') return;
+
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) return;
+
     this.stopSpeechRecognition();
-    this.recognition = new SpeechRecognition();
-    this.recognition.continuous = true;
-    this.recognition.interimResults = true;
-    this.recognition.lang = 'en-US';
 
-    this.recognition.onresult = (event: any) => {
-      let currentInterimScore = 0;
-      let currentInterimScriptIdx = this.lastFinalScriptIndex;
-      let currentInterimTranscript = '';
-      let combinedCommandCheck = '';
+    const rec = new SpeechRecognition();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    rec.lang = this.speechLang();
+    this.recognition = rec;
 
-      for (let i = event.resultIndex; i < event.results.length; ++i) {
-        const transcript: string = event.results[i][0].transcript;
-        combinedCommandCheck += ` ${transcript}`;
-        const spoken = clean(transcript);
+    rec.onstart = () => {
+      if (this.recognition !== rec) return;
+      this.speechStatus.set('listening');
+      this.speechError.set(null);
+    };
 
-        let matchCount = 0;
-        let pIdx = currentInterimScriptIdx;
-        const limit = this.isTongueTwister() ? 6 : 15;
-        for (const word of spoken) {
-          for (let j = pIdx; j < Math.min(pIdx + limit, this.expectedWords.length); j++) {
-            if (this.expectedWords[j] === word) {
-              matchCount++;
-              pIdx = j + 1;
-              break;
-            }
-          }
-        }
+    rec.onresult = (event: any) => {
+      if (this.recognition !== rec) return;
 
+      const finals: string[] = [];
+      let interim = '';
+
+      for (let i = 0; i < event.results.length; i++) {
+        const chunk: string = (event.results[i][0]?.transcript || '').trim();
+        if (!chunk) continue;
         if (event.results[i].isFinal) {
-          this.lastFinalScore += matchCount;
-          this.lastFinalScriptIndex = pIdx;
-          currentInterimScriptIdx = pIdx;
-          if (transcript.trim()) {
-            this.finalTranscriptSegments.push(transcript.trim());
-          }
+          finals.push(chunk);
         } else {
-          currentInterimScore += matchCount;
-          currentInterimTranscript += transcript;
+          interim = interim ? `${interim} ${chunk}` : chunk;
         }
       }
 
-      this.currentInterimRaw = currentInterimTranscript.trim();
-      this.liveTranscript.set(this.currentInterimRaw);
+      this.sessionFinals = finals;
+      this.sessionInterim = interim;
+
+      const full = this.getCombinedTranscript();
+      const tail = full.length > 90 ? full.slice(-90) : full;
+      this.liveTranscript.set(tail);
 
       if (this.voiceStopEnabled()) {
-        const normalized = combinedCommandCheck.toLowerCase();
+        const tailLower = (interim || finals[finals.length - 1] || '').toLowerCase();
         if (
-          normalized.includes('video recording stop') ||
-          normalized.includes('recording stop') ||
-          normalized.includes('stop recording') ||
-          normalized.includes('stop the recording')
+          tailLower.includes('video recording stop') ||
+          tailLower.includes('recording stop') ||
+          tailLower.includes('stop recording') ||
+          tailLower.includes('stop the recording')
         ) {
           if (!this.hasScriptEnded) {
             this.hasScriptEnded = true;
@@ -1479,31 +1522,84 @@ export class App implements OnInit, OnDestroy {
         }
       }
 
-      this.speechScore.set(Math.min(this.lastFinalScore + currentInterimScore, this.maxSpeechScore()));
+      // Update live match count from full transcript
+      const cmp = this.computeWordDiff(this.comparisonOriginalText(), full);
+      this.speechScore.set(cmp.matched);
+      this.speechStatus.set('listening');
     };
 
-    this.recognition.onend = () => {
-      this.flushInterimToFinal();
-      if (this.recordingState() === 'recording') {
-        try {
-          this.recognition?.start();
-        } catch {}
+    rec.onerror = (event: any) => {
+      if (this.recognition !== rec) return;
+      const code: string = event?.error || 'unknown';
+      console.warn('[SpeakReel SpeechRecognition] error:', code);
+
+      if (code === 'no-speech' || code === 'aborted') {
+        // Recoverable — let onend restart smoothly
+        return;
+      }
+
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        this.recognitionFatalError = true;
+        this.speechStatus.set('error');
+        this.speechError.set(
+          'Speech recognition permission was denied. Check browser microphone permissions.'
+        );
+      } else if (code === 'network') {
+        this.recognitionFatalError = true;
+        this.speechStatus.set('error');
+        this.speechError.set(
+          'Browser speech service unreachable (network error). Brave/offline mode often blocks it — try Chrome or Edge online.'
+        );
+      } else if (code === 'audio-capture') {
+        this.recognitionFatalError = true;
+        this.speechStatus.set('error');
+        this.speechError.set('No working microphone was detected for speech recognition.');
+      } else {
+        this.speechStatus.set('error');
+        this.speechError.set(`Speech recognition error (${code}).`);
+      }
+    };
+
+    rec.onend = () => {
+      if (this.recognition !== rec) return;
+      this.commitCurrentSession();
+      this.recognition = null;
+
+      if (this.recordingState() === 'recording' && !this.recognitionFatalError) {
+        if (this.recognitionRestartTimer) clearTimeout(this.recognitionRestartTimer);
+        this.recognitionRestartTimer = setTimeout(() => {
+          this.recognitionRestartTimer = null;
+          if (this.recordingState() === 'recording' && !this.recognitionFatalError) {
+            this.launchRecognitionSession();
+          }
+        }, 250);
       }
     };
 
     try {
-      this.recognition.start();
-    } catch {}
+      rec.start();
+    } catch (err) {
+      console.warn('[SpeakReel SpeechRecognition] start failed:', err);
+      this.speechStatus.set('error');
+      this.speechError.set('Could not start browser speech recognition.');
+    }
   }
 
   private stopSpeechRecognition(): void {
+    if (this.recognitionRestartTimer) {
+      clearTimeout(this.recognitionRestartTimer);
+      this.recognitionRestartTimer = null;
+    }
     if (this.recognition) {
-      this.recognition.onend = null;
-      this.recognition.onresult = null;
-      try {
-        this.recognition.stop();
-      } catch {}
+      const active = this.recognition;
       this.recognition = null;
+      active.onstart = null;
+      active.onend = null;
+      active.onresult = null;
+      active.onerror = null;
+      try {
+        active.stop();
+      } catch {}
     }
   }
 }

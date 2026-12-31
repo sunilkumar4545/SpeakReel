@@ -526,6 +526,23 @@
   animation: srTally 1.1s infinite;
 }
 
+.listen-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34d399;
+}
+
+.hud-error {
+  border-color: rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+}
+
+.transcript-error {
+  border-color: rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+}
+
 .countdown-layer {
   position: absolute;
   inset: 0;

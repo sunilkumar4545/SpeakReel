@@ -188,6 +188,19 @@
                 </div>
               </div>
 
+              <div class="opt-item">
+                <span class="opt-label">Speech</span>
+                <div class="seg mono">
+                  @for (lang of speechLanguages; track lang.code) {
+                    <button
+                      type="button"
+                      [class.active]="speechLang() === lang.code"
+                      (click)="setSpeechLang(lang.code)"
+                    >{{ lang.label }}</button>
+                  }
+                </div>
+              </div>
+
               <div class="opt-toggles">
                 <button type="button" class="chip-toggle" [class.active]="mirrorCamera()" (click)="toggleMirrorCamera()">
                   Mirror
@@ -289,6 +302,11 @@
           </div>
 
           <div class="hud-group">
+            @if (speechStatus() === 'listening') {
+              <span class="hud-pill"><span class="listen-dot"></span> Listening</span>
+            } @else if (speechStatus() === 'error') {
+              <span class="hud-pill hud-error">Mic Speech Off</span>
+            }
             @if (maxSpeechScore() > 0) {
               <span class="hud-pill mono">{{ speechScore() }}/{{ maxSpeechScore() }} · {{ scorePercentage() }}%</span>
             }
@@ -306,7 +324,11 @@
         }
 
         <div class="hud-bottom">
-          @if (liveTranscript() && recordingState() === 'recording') {
+          @if (speechError() && recordingState() === 'recording') {
+            <div class="transcript-bar transcript-error" role="alert">
+              {{ speechError() }}
+            </div>
+          } @else if (liveTranscript() && recordingState() === 'recording') {
             <div class="transcript-bar" aria-live="polite">
               “…{{ liveTranscript() }}”
             </div>
@@ -458,10 +480,12 @@
           <div class="compare-empty">
             <p>No spoken transcript was captured for this take.</p>
             <p class="muted">
-              @if (!speechSupported()) {
+              @if (speechError()) {
+                {{ speechError() }}
+              } @else if (!speechSupported()) {
                 Speech recognition isn't available in this browser — try Chrome or Edge to enable script comparison.
               } @else {
-                Check that your microphone was unmuted and speak clearly during recording.
+                Check that your microphone was unmuted and speak clearly during recording (selected language: {{ speechLang() }}).
               }
             </p>
           </div>
