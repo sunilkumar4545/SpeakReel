@@ -1,186 +1,730 @@
-import { Component, signal, ViewChild, ElementRef, AfterViewInit, OnDestroy, OnInit } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  HostListener,
+  OnDestroy,
+  OnInit,
+  ViewChild,
+  computed,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { CommonModule } from '@angular/common';
 import { TONGUE_TWISTERS } from './tonguetwisters';
-import { BG_IMAGES } from './bg-images';
+
+export interface TongueTwister {
+  id: number;
+  title: string;
+  text: string;
+  difficulty: string;
+  category: string;
+  duration: number;
+  recommendedSpeed: number;
+}
+
+export interface ScriptTemplate {
+  id: string;
+  label: string;
+  content: string;
+}
+
+export interface DiffToken {
+  word: string;
+  status: 'match' | 'missed' | 'extra';
+}
+
+export interface ComparisonResult {
+  inlineTokens: DiffToken[];
+  originalTokens: DiffToken[];
+  spokenTokens: DiffToken[];
+  matched: number;
+  missed: number;
+  extra: number;
+  totalOriginal: number;
+}
+
+type DifficultyFilter = 'All' | 'Easy' | 'Medium' | 'Hard';
+type AppMode = 'input' | 'recording' | 'preview';
+type RecordingState = 'countdown' | 'recording' | 'paused';
+type TextAlignMode = 'center' | 'left';
+type CameraLayoutMode = 'split' | 'overlay';
+type CompareViewMode = 'inline' | 'side-by-side';
+
+const SCRIPT_STORAGE_KEY = 'speakreel-draft';
+const SETTINGS_STORAGE_KEY = 'speakreel-settings';
+const RING_CIRCUMFERENCE = 2 * Math.PI * 52;
+
+const DEFAULT_SCRIPT = `Welcome to SpeakReel.
+
+Read naturally toward the camera lens as each line glides past the eye-line marker.
+
+Pause whenever you need a breath, and press Space to hold the scroll.
+
+Say "stop recording" anytime to wrap your take hands-free.`;
+
+const SCRIPT_TEMPLATES: ScriptTemplate[] = [
+  {
+    id: 'intro',
+    label: 'Video Intro',
+    content: `Here is something most people overlook when they start speaking on camera.
+
+You don't need expensive lighting or a studio microphone to sound confident.
+
+You just need clear structure, steady pacing, and a script that lets you keep your eyes near the lens.
+
+In the next sixty seconds, I'll walk you through three habits that instantly improve delivery.`,
+  },
+  {
+    id: 'pitch',
+    label: '30s Pitch',
+    content: `Hi, I'm building a simpler way for teams to turn rough ideas into clear updates.
+
+Most status meetings run long because key decisions get buried in noise.
+
+Our tool summarizes what changed, what's blocked, and what needs a decision in under a minute.
+
+I'd love to show you a quick walkthrough this week.`,
+  },
+  {
+    id: 'standup',
+    label: 'Daily Update',
+    content: `Quick update for today.
+
+Yesterday I wrapped up the main layout changes and resolved the responsive issues on mobile.
+
+Today I'm finishing integration tests and preparing the release checklist.
+
+No blockers on my end — reach out if anything needs a closer look.`,
+  },
+  {
+    id: 'outro',
+    label: 'Outro CTA',
+    content: `That wraps up today's walkthrough.
+
+If one idea stood out, leave a quick note so I know what to cover next.
+
+Thanks for watching, and I'll see you in the next recording.`,
+  },
+];
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [FormsModule, CommonModule],
+  imports: [FormsModule],
   templateUrl: './app.html',
-  styleUrl: './app.css'
+  styleUrl: './app.css',
 })
 export class App implements OnInit, OnDestroy {
-  bgImages = BG_IMAGES;
+  readonly templates = SCRIPT_TEMPLATES;
+  readonly difficulties: DifficultyFilter[] = ['All', 'Easy', 'Medium', 'Hard'];
+  readonly ringCircumference = RING_CIRCUMFERENCE;
 
-  currentBgIndex = signal(0);
-  private bgInterval: any;
+  // Theme
+  theme = signal<'light' | 'dark'>('light');
 
-  mode = signal<'input' | 'recording' | 'preview'>('input');
-  recordingState = signal<'countdown' | 'recording' | 'paused'>('countdown');
-  countdown = signal(5);
-  
+  // App state
+  mode = signal<AppMode>('input');
+  recordingState = signal<RecordingState>('countdown');
+  errorMessage = signal<string | null>(null);
+  copiedScript = signal(false);
+  copiedTwister = signal(false);
+  copiedTranscript = signal(false);
+  compareView = signal<CompareViewMode>('inline');
+  previewScrolling = signal(false);
+  private previewOffset = signal(0);
+  private previewRafId: number | null = null;
+
+  // Script & teleprompter settings (persisted)
+  scriptText = signal(DEFAULT_SCRIPT);
+  fontSize = signal(40);
+  scrollSpeed = signal(2);
+  textAlign = signal<TextAlignMode>('center');
+  cameraLayout = signal<CameraLayoutMode>('split');
+  countdownDuration = signal<0 | 3 | 5>(3);
+  mirrorCamera = signal(true);
+  voiceStopEnabled = signal(true);
+
+  // Active recording snapshot
+  isTongueTwister = signal(false);
+  activePromptText = signal('');
+  tongueTwisterText = signal('');
+  tongueTwisterTitle = signal('');
+  lastUsedFontSize = signal(40);
+  lastUsedSpeed = signal(2);
+  lastUsedAlign = signal<TextAlignMode>('center');
+  lastUsedLayout = signal<CameraLayoutMode>('split');
+
+  // Tongue twister browser
+  selectedDifficulty = signal<DifficultyFilter>('All');
+  selectedTwister = signal<TongueTwister>(TONGUE_TWISTERS[0]);
+  readonly filteredTwisters = computed(() => {
+    const diff = this.selectedDifficulty();
+    return diff === 'All'
+      ? TONGUE_TWISTERS
+      : TONGUE_TWISTERS.filter((item) => item.difficulty === diff);
+  });
+
+  // Live recording metrics
+  countdown = signal(3);
+  recordingSeconds = signal(0);
   speechScore = signal(0);
   maxSpeechScore = signal(0);
   liveTranscript = signal('');
-  get scorePercentage() {
-      if (this.maxSpeechScore() === 0) return 0;
-      return Math.round((this.speechScore() / this.maxSpeechScore()) * 100);
-  }
-  
-  isTongueTwister = signal(false);
-  tongueTwisterText = signal('');
-  
-  private recognition: any = null;
-  private expectedWords: string[] = [];
-  private lastFinalScriptIndex = 0;
-  private lastFinalScore = 0;
-  private hasScriptEnded = false;
-
-  private countdownInterval: any;
-  private isRetrying = false;
-  
-  scriptText = signal(`Welcome to SpeakReel!\n\nThis is your script.\nRead here while you record yourself.\nDon't forget to smile!\n\nYou can customize the speed and text before starting.`);
-  fontSize = signal(40);
-  scrollSpeed = signal(2);
-  
+  recordedTranscript = signal('');
+  speechSupported = signal(true);
   videoUrl = signal<string | null>(null);
 
-  @ViewChild('cameraVideo', { static: false }) cameraVideo!: ElementRef<HTMLVideoElement>;
-  @ViewChild('mergedCanvas', { static: false }) mergedCanvas!: ElementRef<HTMLCanvasElement>;
+  readonly comparisonOriginalText = computed(() => {
+    if (this.isTongueTwister()) {
+      const base = this.tongueTwisterText().trim();
+      return base ? [base, base, base, base].join('\n') : '';
+    }
+    return this.activePromptText() || this.scriptText();
+  });
+
+  readonly comparison = computed<ComparisonResult>(() =>
+    this.computeWordDiff(this.comparisonOriginalText(), this.recordedTranscript())
+  );
+
+  // Computed script statistics
+  readonly wordCount = computed(() => {
+    const trimmed = this.scriptText().trim();
+    return trimmed ? trimmed.split(/\s+/).length : 0;
+  });
+
+  readonly charCount = computed(() => this.scriptText().length);
+
+  readonly sentenceCount = computed(() => {
+    const matches = this.scriptText().trim().match(/[^.!?]+[.!?]+|[^.!?]+$/g);
+    return matches ? matches.filter((s) => s.trim().length > 0).length : 0;
+  });
+
+  readonly estimatedReadTime = computed(() => {
+    const words = this.wordCount();
+    if (words === 0) return '0s';
+    const seconds = Math.max(5, Math.round((words / 145) * 60));
+    if (seconds < 60) return `~${seconds}s`;
+    const mins = Math.floor(seconds / 60);
+    const rem = seconds % 60;
+    return rem > 0 ? `~${mins}m ${rem}s` : `~${mins}m`;
+  });
+
+  readonly previewFontSizePx = computed(() => Math.round(13 + (this.fontSize() - 20) * 0.22));
+  readonly previewTransform = computed(() => `translateY(-${this.previewOffset()}px)`);
+
+  readonly previewLines = computed(() => {
+    const lines = this.scriptText()
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return lines.length ? lines : ['Your script lines will scroll here during recording.'];
+  });
+
+  readonly scorePercentage = computed(() => {
+    if (this.mode() === 'preview') {
+      const cmp = this.comparison();
+      if (cmp.totalOriginal > 0 && this.recordedTranscript().trim().length > 0) {
+        return Math.min(100, Math.round((cmp.matched / cmp.totalOriginal) * 100));
+      }
+    }
+    const max = this.maxSpeechScore();
+    if (max === 0) return 0;
+    return Math.min(100, Math.round((this.speechScore() / max) * 100));
+  });
+
+  readonly displayMatchedCount = computed(() => {
+    if (this.mode() === 'preview' && this.recordedTranscript().trim().length > 0) {
+      return this.comparison().matched;
+    }
+    return this.speechScore();
+  });
+
+  readonly displayTotalCount = computed(() => {
+    if (this.mode() === 'preview' && this.comparison().totalOriginal > 0) {
+      return this.comparison().totalOriginal;
+    }
+    return this.maxSpeechScore();
+  });
+
+  readonly accuracyTone = computed<'success' | 'amber' | 'danger'>(() => {
+    const pct = this.scorePercentage();
+    if (pct >= 80) return 'success';
+    if (pct >= 50) return 'amber';
+    return 'danger';
+  });
+
+  readonly accuracyLabel = computed(() => {
+    const pct = this.scorePercentage();
+    if (pct >= 90) return 'Clear & Accurate';
+    if (pct >= 75) return 'Strong Delivery';
+    if (pct >= 50) return 'Good Momentum';
+    return 'Keep Practicing';
+  });
+
+  readonly ringDashOffset = computed(() => RING_CIRCUMFERENCE * (1 - this.scorePercentage() / 100));
+
+  readonly formattedDuration = computed(() => {
+    const total = this.recordingSeconds();
+    const mins = Math.floor(total / 60)
+      .toString()
+      .padStart(2, '0');
+    const secs = (total % 60).toString().padStart(2, '0');
+    return `${mins}:${secs}`;
+  });
+
+  @ViewChild('cameraVideo', { static: false }) cameraVideo?: ElementRef<HTMLVideoElement>;
+  @ViewChild('mergedCanvas', { static: false }) mergedCanvas?: ElementRef<HTMLCanvasElement>;
 
   private mediaStream: MediaStream | null = null;
   private mediaRecorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
-  
+  private recognition: any = null;
+  private expectedWords: string[] = [];
+  private finalTranscriptSegments: string[] = [];
+  private currentInterimRaw = '';
+  private hasFinalizedTranscript = false;
+  private lastFinalScriptIndex = 0;
+  private lastFinalScore = 0;
+  private hasScriptEnded = false;
+  private isRetrying = false;
+  private isExiting = false;
+
+  private countdownInterval: ReturnType<typeof setInterval> | null = null;
+  private durationInterval: ReturnType<typeof setInterval> | null = null;
   private animationFrameId: number | null = null;
+  private lastFrameTime = 0;
   private currentScrollY = 0;
   private textLines: string[] = [];
   private audioCtx: AudioContext | null = null;
+  private activeObjectUrl: string | null = null;
+  private copyTimers: ReturnType<typeof setTimeout>[] = [];
 
-  ngOnInit() {
-    this.bgInterval = setInterval(() => {
-      this.currentBgIndex.update(idx => (idx + 1) % this.bgImages.length);
-    }, 10000);
+  ngOnInit(): void {
+    this.initTheme();
+    this.loadSavedState();
+    this.checkSpeechSupport();
+    this.pickRandomTwister(false);
   }
 
-  ngOnDestroy() {
-    clearInterval(this.bgInterval);
-    if (this.audioCtx && this.audioCtx.state !== 'closed') {
-      try { this.audioCtx.close(); } catch(e) {}
-    }
-    this.stopCamera();
-    this.stopCanvasLoop();
+  ngOnDestroy(): void {
+    this.copyTimers.forEach((t) => clearTimeout(t));
+    this.stopPreviewScroll();
+    this.clearTimers();
     this.stopSpeechRecognition();
+    this.stopMediaRecorderSilently();
+    this.stopCanvasLoop();
+    this.stopCamera();
+    this.revokeVideoUrl();
+
+    if (this.audioCtx && this.audioCtx.state !== 'closed') {
+      try {
+        this.audioCtx.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
   }
 
-  async startTake() {
+  @HostListener('window:resize')
+  onWindowResize(): void {
+    if (this.mode() === 'recording' && this.mergedCanvas) {
+      this.configureCanvasAndText(this.recordingState() === 'countdown');
+    }
+  }
+
+  @HostListener('window:keydown', ['$event'])
+  onKeyDown(event: KeyboardEvent): void {
+    if (this.mode() !== 'recording') return;
+    if (event.code === 'Escape') {
+      event.preventDefault();
+      this.goHome();
+    } else if (event.code === 'Space' && this.recordingState() !== 'countdown') {
+      event.preventDefault();
+      this.togglePause();
+    }
+  }
+
+  // ---- Persistence & Theme ----
+
+  private initTheme(): void {
+    try {
+      const saved = localStorage.getItem('speakreel-theme');
+      const initial: 'light' | 'dark' = saved === 'dark' || saved === 'light' ? saved : 'light';
+      this.applyTheme(initial);
+    } catch {
+      this.applyTheme('light');
+    }
+  }
+
+  toggleTheme(): void {
+    this.applyTheme(this.theme() === 'light' ? 'dark' : 'light');
+  }
+
+  private applyTheme(next: 'light' | 'dark'): void {
+    this.theme.set(next);
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', next);
+      document
+        .querySelector('meta[name="theme-color"]')
+        ?.setAttribute('content', next === 'dark' ? '#0d0d0c' : '#f7f6f3');
+    }
+    try {
+      localStorage.setItem('speakreel-theme', next);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private loadSavedState(): void {
+    try {
+      const draft = localStorage.getItem(SCRIPT_STORAGE_KEY);
+      if (draft !== null) {
+        this.scriptText.set(draft);
+      }
+      const rawSettings = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (rawSettings) {
+        const s = JSON.parse(rawSettings);
+        if (typeof s.fontSize === 'number') this.fontSize.set(s.fontSize);
+        if (typeof s.scrollSpeed === 'number') this.scrollSpeed.set(s.scrollSpeed);
+        if (s.textAlign === 'left' || s.textAlign === 'center') this.textAlign.set(s.textAlign);
+        if (s.cameraLayout === 'split' || s.cameraLayout === 'overlay') {
+          this.cameraLayout.set(s.cameraLayout);
+        }
+        if (s.countdownDuration === 0 || s.countdownDuration === 3 || s.countdownDuration === 5) {
+          this.countdownDuration.set(s.countdownDuration);
+        }
+        if (typeof s.mirrorCamera === 'boolean') this.mirrorCamera.set(s.mirrorCamera);
+        if (typeof s.voiceStopEnabled === 'boolean') this.voiceStopEnabled.set(s.voiceStopEnabled);
+      }
+    } catch {
+      // Ignore corrupted localStorage
+    }
+  }
+
+  private saveSettings(): void {
+    try {
+      localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify({
+          fontSize: this.fontSize(),
+          scrollSpeed: this.scrollSpeed(),
+          textAlign: this.textAlign(),
+          cameraLayout: this.cameraLayout(),
+          countdownDuration: this.countdownDuration(),
+          mirrorCamera: this.mirrorCamera(),
+          voiceStopEnabled: this.voiceStopEnabled(),
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  onScriptChange(value: string): void {
+    this.scriptText.set(value);
+    try {
+      localStorage.setItem(SCRIPT_STORAGE_KEY, value);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  updateFontSize(value: number): void {
+    this.fontSize.set(value);
+    this.saveSettings();
+  }
+
+  updateScrollSpeed(value: number): void {
+    this.scrollSpeed.set(value);
+    this.saveSettings();
+  }
+
+  setTextAlign(align: TextAlignMode): void {
+    this.textAlign.set(align);
+    this.saveSettings();
+  }
+
+  setCameraLayout(layout: CameraLayoutMode): void {
+    this.cameraLayout.set(layout);
+    this.saveSettings();
+  }
+
+  setCountdownDuration(seconds: 0 | 3 | 5): void {
+    this.countdownDuration.set(seconds);
+    this.saveSettings();
+  }
+
+  toggleMirrorCamera(): void {
+    this.mirrorCamera.update((v) => !v);
+    this.saveSettings();
+  }
+
+  toggleVoiceStop(): void {
+    this.voiceStopEnabled.update((v) => !v);
+    this.saveSettings();
+  }
+
+  // ---- Script Studio Tools ----
+
+  applyTemplate(templateId: string): void {
+    const found = this.templates.find((t) => t.id === templateId);
+    if (!found) return;
+    this.stopPreviewScroll();
+    this.onScriptChange(found.content);
+  }
+
+  splitIntoLines(): void {
+    const raw = this.scriptText().trim();
+    if (!raw) return;
+    const formatted = raw
+      .replace(/([.!?])\s+(?=[A-Z0-9"“‘])/g, '$1\n\n')
+      .replace(/\n{3,}/g, '\n\n');
+    this.onScriptChange(formatted);
+  }
+
+  clearScript(): void {
+    this.stopPreviewScroll();
+    this.onScriptChange('');
+  }
+
+  importScriptFile(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        this.stopPreviewScroll();
+        this.onScriptChange(reader.result);
+      }
+      input.value = '';
+    };
+    reader.onerror = () => {
+      this.errorMessage.set('Could not read the selected file.');
+      input.value = '';
+    };
+    reader.readAsText(file);
+  }
+
+  copyText(text: string, target: 'script' | 'twister' | 'transcript'): void {
+    if (!text.trim() || !navigator.clipboard) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        if (target === 'script') {
+          this.copiedScript.set(true);
+          this.copyTimers.push(setTimeout(() => this.copiedScript.set(false), 1600));
+        } else if (target === 'twister') {
+          this.copiedTwister.set(true);
+          this.copyTimers.push(setTimeout(() => this.copiedTwister.set(false), 1600));
+        } else {
+          this.copiedTranscript.set(true);
+          this.copyTimers.push(setTimeout(() => this.copiedTranscript.set(false), 1600));
+        }
+      })
+      .catch(() => {});
+  }
+
+  sendTwisterToStudio(): void {
+    const t = this.selectedTwister();
+    this.stopPreviewScroll();
+    this.onScriptChange(`${t.title}\n\n${t.text}\n\n${t.text}`);
+  }
+
+  togglePreviewScroll(): void {
+    if (this.previewScrolling()) {
+      this.stopPreviewScroll();
+      return;
+    }
+    this.previewScrolling.set(true);
+    this.previewOffset.set(0);
+    let last = performance.now();
+    const maxOffset = Math.max(80, this.previewLines().length * (this.previewFontSizePx() * 1.55));
+    const step = (now: number) => {
+      if (!this.previewScrolling()) return;
+      const dt = Math.min(50, now - last);
+      last = now;
+      const next = this.previewOffset() + (this.scrollSpeed() * 0.42 * dt) / 16.667;
+      if (next >= maxOffset) {
+        this.previewOffset.set(0);
+      } else {
+        this.previewOffset.set(next);
+      }
+      this.previewRafId = requestAnimationFrame(step);
+    };
+    this.previewRafId = requestAnimationFrame(step);
+  }
+
+  private stopPreviewScroll(): void {
+    this.previewScrolling.set(false);
+    this.previewOffset.set(0);
+    if (this.previewRafId !== null) {
+      cancelAnimationFrame(this.previewRafId);
+      this.previewRafId = null;
+    }
+  }
+
+  setDifficulty(diff: DifficultyFilter): void {
+    this.selectedDifficulty.set(diff);
+    this.pickRandomTwister(true);
+  }
+
+  pickRandomTwister(avoidCurrent = true): void {
+    const pool = this.filteredTwisters();
+    if (!pool.length) return;
+    if (pool.length === 1) {
+      this.selectedTwister.set(pool[0]);
+      return;
+    }
+    const currentId = this.selectedTwister().id;
+    let next = pool[Math.floor(Math.random() * pool.length)];
+    if (avoidCurrent) {
+      let guard = 0;
+      while (next.id === currentId && guard < 10) {
+        next = pool[Math.floor(Math.random() * pool.length)];
+        guard++;
+      }
+    }
+    this.selectedTwister.set(next);
+  }
+
+  dismissError(): void {
+    this.errorMessage.set(null);
+  }
+
+  difficultyTagClass(difficulty: string): string {
+    if (difficulty === 'Easy') return 'tag-success';
+    if (difficulty === 'Hard') return 'tag-danger';
+    return 'tag-amber';
+  }
+
+  private checkSpeechSupport(): void {
+    if (typeof window === 'undefined') {
+      this.speechSupported.set(false);
+      return;
+    }
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    this.speechSupported.set(Boolean(SR));
+  }
+
+  // ---- Take Lifecycle ----
+
+  startCustomTake(): void {
+    if (!this.scriptText().trim()) {
+      this.errorMessage.set('Add a script first, or start a Tongue Twister challenge.');
+      return;
+    }
+    this.stopPreviewScroll();
+    this.errorMessage.set(null);
+    this.isTongueTwister.set(false);
+    this.tongueTwisterText.set('');
+    this.tongueTwisterTitle.set('');
+    this.activePromptText.set(this.scriptText());
+    this.lastUsedFontSize.set(this.fontSize());
+    this.lastUsedSpeed.set(this.scrollSpeed());
+    this.lastUsedAlign.set(this.textAlign());
+    this.lastUsedLayout.set(this.cameraLayout());
+    this.startTake();
+  }
+
+  startTongueTwister(): void {
+    const twister = this.selectedTwister();
+    this.stopPreviewScroll();
+    this.errorMessage.set(null);
+    this.isTongueTwister.set(true);
+    this.tongueTwisterTitle.set(twister.title);
+    this.tongueTwisterText.set(twister.text);
+    this.activePromptText.set(`${twister.title}\n\n${twister.text}\n\n(Repeat 4 Times)`);
+    this.lastUsedFontSize.set(Math.max(40, this.fontSize()));
+    this.lastUsedSpeed.set(twister.recommendedSpeed * 2.5);
+    this.lastUsedAlign.set('center');
+    this.lastUsedLayout.set(this.cameraLayout());
+    this.startTake();
+  }
+
+  private async startTake(): Promise<void> {
+    this.revokeVideoUrl();
+    this.stopMediaRecorderSilently();
+    this.stopCamera();
+    this.clearTimers();
+
     this.mode.set('recording');
     this.recordingState.set('countdown');
-    this.countdown.set(5);
+    this.countdown.set(this.countdownDuration());
+    this.recordingSeconds.set(0);
     this.recordedChunks = [];
     this.hasScriptEnded = false;
-    
-    try {
-      this.mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 1280, height: 720 },
-        audio: true
-      });
-    } catch (e) {
-      console.error('Error accessing media devices.', e);
-      alert('Camera and Microphone access is required to use SpeakReel.');
+    this.isExiting = false;
+    this.isRetrying = false;
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.errorMessage.set('Camera and microphone APIs are not available in this browser.');
       this.mode.set('input');
       return;
     }
 
-    setTimeout(() => {
-      this.initializeRecording();
-    }, 100);
-  }
-
-  startCustomTake() {
-    this.isTongueTwister.set(false);
-    this.startTake();
-  }
-
-  startTongueTwister() {
-    this.isTongueTwister.set(true);
-    const randomIndex = Math.floor(Math.random() * TONGUE_TWISTERS.length);
-    const twister = TONGUE_TWISTERS[randomIndex];
-    
-    this.tongueTwisterText.set(twister.text);
-    this.scriptText.set(twister.title + "\n\n" + twister.text + "\n\n(Repeat 4 Times)");
-    
-    let defaultFont = this.fontSize();
-    if (defaultFont < 40) defaultFont = 40; // bump up slightly for short twisters
-    this.fontSize.set(defaultFont);
-    
-    // map the 1.0 - 1.3 speed to our scrollSpeed scale (usually 2-5)
-    this.scrollSpeed.set(twister.recommendedSpeed * 2.5);
-    
-    this.startTake();
-  }
-
-  private initializeRecording() {
-    if (!this.mergedCanvas || !this.cameraVideo) return;
-    
-    const canvas = this.mergedCanvas.nativeElement;
-    
-    // Scale the canvas dynamically to screen resolution bounds for HQ WebM native saves 
-    const maxRes = 1920;
-    const screenW = window.innerWidth;
-    const screenH = window.innerHeight;
-    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2.5));
-    
-    let scale = dpr;
-    if (Math.max(screenW * dpr, screenH * dpr) > maxRes) {
-      scale = maxRes / Math.max(screenW, screenH);
+    try {
+      this.mediaStream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+        audio: true,
+      });
+    } catch {
+      this.errorMessage.set(
+        'Camera and microphone permission is required to record. Please allow access and try again.'
+      );
+      this.mode.set('input');
+      return;
     }
-    
-    canvas.width = Math.round(screenW * scale);
-    canvas.height = Math.round(screenH * scale);
-    const ctx = canvas.getContext('2d')!;
 
-    // Start video playback
+    if (this.mode() !== 'recording') {
+      this.stopCamera();
+      return;
+    }
+
+    this.waitForCanvasAndInit();
+  }
+
+  private waitForCanvasAndInit(attempt = 0): void {
+    if (this.mode() !== 'recording') return;
+    if (this.mergedCanvas && this.cameraVideo) {
+      this.initializeRecording();
+      return;
+    }
+    if (attempt < 20) {
+      requestAnimationFrame(() => this.waitForCanvasAndInit(attempt + 1));
+    } else {
+      this.errorMessage.set('Could not initialize the recording canvas. Please try again.');
+      this.goHome();
+    }
+  }
+
+  private initializeRecording(): void {
+    if (!this.mergedCanvas || !this.cameraVideo || !this.mediaStream) return;
+
+    const canvas = this.mergedCanvas.nativeElement;
     const video = this.cameraVideo.nativeElement;
     video.srcObject = this.mediaStream;
     video.muted = true;
-    video.play();
+    video.play().catch(() => {});
 
-    // Prepare text ensuring we dynamically limit extreme font scaling on narrow portrait screens
-    const effectiveFontSize = Math.min(this.fontSize() * scale, (canvas.width * 0.8) / 8); 
-    const scrollSpeedPixels = (this.scrollSpeed() * scale);
-    
-    ctx.font = `bold ${effectiveFontSize}px Inter, sans-serif`;
-    this.textLines = this.prepareTextLines(ctx, this.scriptText(), Math.min(canvas.width - (60 * scale), 800 * scale));
-    const isLandscape = canvas.width > canvas.height;
-    const splitRatio = isLandscape ? 0.35 : 0.5;
-    
-    if (this.isTongueTwister()) {
-      const lineHeight = effectiveFontSize * 1.5;
-      const totalTextHeight = this.textLines.length * lineHeight;
-      this.currentScrollY = Math.max(lineHeight, (canvas.height * splitRatio - totalTextHeight) / 2 + lineHeight);
-    } else {
-      this.currentScrollY = (canvas.height * splitRatio) + effectiveFontSize;
-    }
+    this.configureCanvasAndText(true);
 
-    // Setup MediaRecorder
     let combinedStream: MediaStream;
     try {
       const canvasStream = canvas.captureStream(30);
-      const audioTracks = this.mediaStream!.getAudioTracks();
-      combinedStream = new MediaStream([...canvasStream.getTracks(), ...audioTracks]);
-    } catch (e) {
-      console.error('Failed to capture stream from canvas', e);
+      combinedStream = new MediaStream([
+        ...canvasStream.getTracks(),
+        ...this.mediaStream.getAudioTracks(),
+      ]);
+    } catch {
+      this.errorMessage.set('Failed to capture recording stream from the canvas.');
+      this.goHome();
       return;
     }
 
     const mimeTypes = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
     let options: MediaRecorderOptions | undefined;
-    
     for (const mimeType of mimeTypes) {
-      if (MediaRecorder.isTypeSupported(mimeType)) {
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mimeType)) {
         options = { mimeType };
         break;
       }
@@ -188,104 +732,172 @@ export class App implements OnInit, OnDestroy {
 
     this.mediaRecorder = new MediaRecorder(combinedStream, options);
     this.mediaRecorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) {
-        this.recordedChunks.push(e.data);
-      }
+      if (e.data && e.data.size > 0) this.recordedChunks.push(e.data);
     };
-    
+
     this.mediaRecorder.onstop = () => {
+      if (this.isExiting) {
+        this.isExiting = false;
+        this.recordedChunks = [];
+        return;
+      }
       if (this.isRetrying) {
         this.isRetrying = false;
         this.startCountdown();
-      } else {
-        const blob = new Blob(this.recordedChunks, { type: options?.mimeType || 'video/webm' });
-        this.videoUrl.set(URL.createObjectURL(blob));
-        this.mode.set('preview');
-        this.stopCamera();
-        this.stopCanvasLoop();
+        return;
       }
+      const blob = new Blob(this.recordedChunks, { type: options?.mimeType || 'video/webm' });
+      this.finalizeTranscript();
+      this.setVideoBlob(blob);
+      this.mode.set('preview');
+      this.clearDurationTimer();
+      this.stopCamera();
+      this.stopCanvasLoop();
     };
 
     this.startCanvasLoop();
     this.startCountdown();
   }
 
-  startCountdown() {
-    this.recordingState.set('countdown');
-    this.countdown.set(5);
-    this.playBeep(440, 'short');
-    this.recordedChunks = [];
-    this.speechScore.set(0);
-    this.liveTranscript.set('');
-    this.hasScriptEnded = false;
-    clearInterval(this.countdownInterval);
-    
-    if (this.mergedCanvas) {
-      const canvas = this.mergedCanvas.nativeElement;
-      const ctx = canvas.getContext('2d')!;
-      
-      const screenW = window.innerWidth;
-      const screenH = window.innerHeight;
-      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2.5));
-      const maxRes = 1920;
-      let scale = dpr;
-      if (Math.max(screenW * dpr, screenH * dpr) > maxRes) {
-        scale = maxRes / Math.max(screenW, screenH);
-      }
-      
-      const effectiveFontSize = Math.min(this.fontSize() * scale, (canvas.width * 0.8) / 8);
-      ctx.font = `bold ${effectiveFontSize}px Inter, sans-serif`;
-      
-      // Constraint width to 800px approx depending on scale for comfortable readability
-      this.textLines = this.prepareTextLines(ctx, this.scriptText(), Math.min(canvas.width - (60 * scale), 800 * scale));
-      
+  private getCanvasScale(): number {
+    const maxRes = 1920;
+    const screenW = window.innerWidth;
+    const screenH = window.innerHeight;
+    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2.5));
+    return Math.max(screenW * dpr, screenH * dpr) > maxRes
+      ? maxRes / Math.max(screenW, screenH)
+      : dpr;
+  }
+
+  private configureCanvasAndText(resetScroll: boolean): void {
+    if (!this.mergedCanvas) return;
+    const canvas = this.mergedCanvas.nativeElement;
+    const scale = this.getCanvasScale();
+    canvas.width = Math.round(window.innerWidth * scale);
+    canvas.height = Math.round(window.innerHeight * scale);
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const effectiveFontSize = Math.min(this.lastUsedFontSize() * scale, (canvas.width * 0.8) / 8);
+    ctx.font = `600 ${effectiveFontSize}px Inter, sans-serif`;
+    const maxTextWidth = Math.min(canvas.width - 96 * scale, 960 * scale);
+    this.textLines = this.prepareTextLines(ctx, this.activePromptText(), maxTextWidth);
+
+    if (resetScroll) {
       const isLandscape = canvas.width > canvas.height;
-      const splitRatio = isLandscape ? 0.35 : 0.5;
+      const isOverlay = this.lastUsedLayout() === 'overlay';
+      const splitRatio = isOverlay ? 0.5 : isLandscape ? 0.36 : 0.46;
+      const lineHeight = effectiveFontSize * 1.48;
+
       if (this.isTongueTwister()) {
-        const lineHeight = effectiveFontSize * 1.5;
         const totalTextHeight = this.textLines.length * lineHeight;
-        this.currentScrollY = Math.max(lineHeight, (canvas.height * splitRatio - totalTextHeight) / 2 + lineHeight);
+        this.currentScrollY = Math.max(
+          lineHeight,
+          (canvas.height * splitRatio - totalTextHeight) / 2 + lineHeight * 0.55
+        );
       } else {
-        this.currentScrollY = (canvas.height * splitRatio) + effectiveFontSize;
+        this.currentScrollY = canvas.height * splitRatio + effectiveFontSize * 0.7;
       }
     }
-    
+  }
+
+  startCountdown(): void {
+    this.clearTimers();
+    this.recordedChunks = [];
+    this.recordingSeconds.set(0);
+    this.speechScore.set(0);
+    this.maxSpeechScore.set(0);
+    this.liveTranscript.set('');
+    this.recordedTranscript.set('');
+    this.finalTranscriptSegments = [];
+    this.currentInterimRaw = '';
+    this.hasFinalizedTranscript = false;
+    this.hasScriptEnded = false;
+    this.configureCanvasAndText(true);
+
+    const initial = this.countdownDuration();
+    if (initial === 0) {
+      this.beginActiveRecording();
+      return;
+    }
+
+    this.recordingState.set('countdown');
+    this.countdown.set(initial);
+    this.playBeep(440, 'short');
+
     this.countdownInterval = setInterval(() => {
-        const val = this.countdown();
-        if (val > 1) {
-            this.countdown.set(val - 1);
-            this.playBeep(440, 'short');
-        } else {
-            clearInterval(this.countdownInterval);
-            this.playBeep(880, 'long');
-            this.recordingState.set('recording');
-            this.startSpeechRecognition();
-            if (this.mediaRecorder && this.mediaRecorder.state === 'inactive') {
-                this.mediaRecorder.start(1000);
-            }
+      const val = this.countdown();
+      if (val > 1) {
+        this.countdown.set(val - 1);
+        this.playBeep(440, 'short');
+      } else {
+        if (this.countdownInterval) {
+          clearInterval(this.countdownInterval);
+          this.countdownInterval = null;
         }
+        this.beginActiveRecording();
+      }
     }, 1000);
   }
 
-  togglePause() {
-    if (this.recordingState() === 'recording') {
-      this.mediaRecorder?.pause();
-      this.recordingState.set('paused');
-      if (this.recognition) {
-        try { this.recognition.stop(); } catch(e) {}
-      }
-    } else if (this.recordingState() === 'paused') {
-      this.mediaRecorder?.resume();
-      this.recordingState.set('recording');
-      if (this.recognition) {
-        try { this.recognition.start(); } catch(e) {}
-      }
+  private beginActiveRecording(): void {
+    this.playBeep(880, 'long');
+    this.recordingState.set('recording');
+    this.startDurationTimer();
+    this.startSpeechRecognition();
+    if (this.mediaRecorder && this.mediaRecorder.state === 'inactive') {
+      this.mediaRecorder.start(1000);
     }
   }
 
-  restartTake() {
+  private startDurationTimer(): void {
+    this.clearDurationTimer();
+    this.durationInterval = setInterval(() => {
+      if (this.recordingState() === 'recording') {
+        this.recordingSeconds.update((s) => s + 1);
+      }
+    }, 1000);
+  }
+
+  private clearDurationTimer(): void {
+    if (this.durationInterval) {
+      clearInterval(this.durationInterval);
+      this.durationInterval = null;
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.countdownInterval) {
+      clearInterval(this.countdownInterval);
+      this.countdownInterval = null;
+    }
+    this.clearDurationTimer();
+  }
+
+  togglePause(): void {
+    if (this.recordingState() === 'recording') {
+      if (this.mediaRecorder?.state === 'recording') this.mediaRecorder.pause();
+      this.recordingState.set('paused');
+      this.flushInterimToFinal();
+      this.liveTranscript.set('');
+      try {
+        this.recognition?.stop();
+      } catch {}
+    } else if (this.recordingState() === 'paused') {
+      if (this.mediaRecorder?.state === 'paused') this.mediaRecorder.resume();
+      this.recordingState.set('recording');
+      this.lastFrameTime = performance.now();
+      try {
+        this.recognition?.start();
+      } catch {}
+    }
+  }
+
+  restartTake(): void {
     this.isRetrying = true;
-    clearInterval(this.countdownInterval);
+    this.isExiting = false;
+    this.clearTimers();
     this.stopSpeechRecognition();
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       this.mediaRecorder.stop();
@@ -295,339 +907,603 @@ export class App implements OnInit, OnDestroy {
     }
   }
 
-  stopTake() {
+  stopTake(): void {
     this.isRetrying = false;
-    clearInterval(this.countdownInterval);
+    this.isExiting = false;
+    this.clearTimers();
+    this.finalizeTranscript();
+    this.stopSpeechRecognition();
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       this.mediaRecorder.stop();
     }
-    this.stopSpeechRecognition();
   }
 
-  retake() {
+  retake(): void {
     this.recordedChunks = [];
     this.startTake();
   }
 
-  goHome() {
-    this.mode.set('input');
-    this.videoUrl.set(null);
-    this.recordedChunks = [];
-    this.stopCamera();
-    this.stopCanvasLoop();
+  goHome(): void {
+    this.isExiting = true;
+    this.isRetrying = false;
+    this.clearTimers();
     this.stopSpeechRecognition();
-    clearInterval(this.countdownInterval);
+    this.stopMediaRecorderSilently();
+    this.stopCanvasLoop();
+    this.stopCamera();
+    this.revokeVideoUrl();
+    this.recordedChunks = [];
+    this.speechScore.set(0);
+    this.maxSpeechScore.set(0);
+    this.liveTranscript.set('');
+    this.recordedTranscript.set('');
+    this.finalTranscriptSegments = [];
+    this.currentInterimRaw = '';
+    this.hasFinalizedTranscript = false;
+    this.recordingSeconds.set(0);
+    this.mode.set('input');
   }
 
-  private playBeep(frequency: number, type: 'short' | 'long') {
-    if (!this.audioCtx) {
-      this.audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-    }
-    if (this.audioCtx.state === 'suspended') {
-      this.audioCtx.resume();
-    }
-    
-    const oscillator = this.audioCtx.createOscillator();
-    const gainNode = this.audioCtx.createGain();
-    
-    oscillator.type = 'sine';
-    oscillator.frequency.value = frequency;
-    
-    oscillator.connect(gainNode);
-    gainNode.connect(this.audioCtx.destination);
-    
-    const now = this.audioCtx.currentTime;
-    const duration = type === 'short' ? 0.1 : 0.4;
-    
-    gainNode.gain.setValueAtTime(0, now);
-    gainNode.gain.linearRampToValueAtTime(0.5, now + 0.02);
-    gainNode.gain.setValueAtTime(0.5, now + duration - 0.02);
-    gainNode.gain.linearRampToValueAtTime(0, now + duration);
-    
-    oscillator.start(now);
-    oscillator.stop(now + duration);
+  private setVideoBlob(blob: Blob): void {
+    this.revokeVideoUrl();
+    const url = URL.createObjectURL(blob);
+    this.activeObjectUrl = url;
+    this.videoUrl.set(url);
   }
+
+  private revokeVideoUrl(): void {
+    if (this.activeObjectUrl) {
+      URL.revokeObjectURL(this.activeObjectUrl);
+      this.activeObjectUrl = null;
+    }
+    this.videoUrl.set(null);
+  }
+
+  private stopMediaRecorderSilently(): void {
+    if (this.mediaRecorder) {
+      this.mediaRecorder.onstop = null;
+      this.mediaRecorder.ondataavailable = null;
+      if (this.mediaRecorder.state !== 'inactive') {
+        try {
+          this.mediaRecorder.stop();
+        } catch {}
+      }
+      this.mediaRecorder = null;
+    }
+  }
+
+  // ---- Audio ----
+
+  private playBeep(frequency: number, type: 'short' | 'long'): void {
+    try {
+      if (!this.audioCtx) {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return;
+        this.audioCtx = new AudioCtx();
+      }
+      if (this.audioCtx.state === 'suspended') this.audioCtx.resume().catch(() => {});
+
+      const osc = this.audioCtx.createOscillator();
+      const gain = this.audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = frequency;
+      osc.connect(gain);
+      gain.connect(this.audioCtx.destination);
+
+      const now = this.audioCtx.currentTime;
+      const duration = type === 'short' ? 0.08 : 0.3;
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(0.28, now + 0.015);
+      gain.gain.setValueAtTime(0.28, now + duration - 0.015);
+      gain.gain.linearRampToValueAtTime(0, now + duration);
+
+      osc.start(now);
+      osc.stop(now + duration);
+    } catch {}
+  }
+
+  // ---- Canvas Renderer (Split & Overlay Modes) ----
 
   private prepareTextLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
     const paragraphs = text.split('\n');
     const lines: string[] = [];
-
     for (const para of paragraphs) {
-      if (para.trim() === '') {
-        if (lines.length > 0 && lines[lines.length - 1] !== '') {
-          lines.push('');
-        }
+      const cleaned = para.trim();
+      if (!cleaned) {
+        if (lines.length > 0 && lines[lines.length - 1] !== '') lines.push('');
         continue;
       }
-      const words = para.split(' ');
+      const words = cleaned.split(/\s+/);
       let currentLine = words[0];
-
       for (let i = 1; i < words.length; i++) {
-        const word = words[i];
-        const width = ctx.measureText(currentLine + " " + word).width;
-        if (width < maxWidth) {
-          currentLine += " " + word;
+        const candidate = `${currentLine} ${words[i]}`;
+        if (ctx.measureText(candidate).width <= maxWidth) {
+          currentLine = candidate;
         } else {
           lines.push(currentLine);
-          currentLine = word;
+          currentLine = words[i];
         }
       }
       lines.push(currentLine);
-      lines.push(''); // Always leave breathing room after paragraphs
+      lines.push('');
     }
     return lines;
   }
 
-  private startCanvasLoop() {
-    const draw = () => {
-      if (this.mode() !== 'recording') return;
-      if (!this.mergedCanvas || !this.cameraVideo) return;
-      
+  private startCanvasLoop(): void {
+    this.lastFrameTime = performance.now();
+
+    const draw = (now: number) => {
+      if (this.mode() !== 'recording' || !this.mergedCanvas || !this.cameraVideo) return;
+
+      const dt = Math.min(50, Math.max(0, now - this.lastFrameTime));
+      this.lastFrameTime = now;
+      const dtFactor = dt / 16.667;
+
       const canvas = this.mergedCanvas.nativeElement;
-      const ctx = canvas.getContext('2d')!;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
       const video = this.cameraVideo.nativeElement;
 
       const isLandscape = canvas.width > canvas.height;
-      
-      // On laptop (landscape), let text take 35% of top space, camera 65%. On mobile, 50/50.
-      const splitRatio = isLandscape ? 0.35 : 0.5;
+      const isOverlay = this.lastUsedLayout() === 'overlay';
+      const splitRatio = isOverlay ? 0.52 : isLandscape ? 0.36 : 0.46;
       const textHeight = canvas.height * splitRatio;
-      const videoHeight = canvas.height * (1 - splitRatio);
+      const videoStartY = isOverlay ? 0 : textHeight;
+      const videoHeight = canvas.height - videoStartY;
 
-      const screenW = window.innerWidth;
-      const screenH = window.innerHeight;
-      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2.5));
-      let scale = dpr;
-      if (Math.max(screenW * dpr, screenH * dpr) > 1920) {
-        scale = 1920 / Math.max(screenW, screenH);
-      }
-      const scrollSpeedPixels = this.scrollSpeed() * scale;
-      const effectiveFontSize = Math.min(this.fontSize() * scale, (canvas.width * 0.8) / 8);
+      const scale = this.getCanvasScale();
+      const scrollStep = this.lastUsedSpeed() * scale * dtFactor;
+      const effectiveFontSize = Math.min(this.lastUsedFontSize() * scale, (canvas.width * 0.8) / 8);
+      const lineHeight = effectiveFontSize * 1.48;
+      const mirror = this.mirrorCamera();
 
-      // Clear layout
-      ctx.fillStyle = '#111';
+      // Base fill
+      ctx.fillStyle = '#0d0d0c';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Draw scrolling text in top area
-      ctx.fillStyle = '#fff';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = `bold ${effectiveFontSize}px Inter, sans-serif`;
-      
-      const lineHeight = effectiveFontSize * 1.5;
-      let y = this.currentScrollY;
+      // Draw camera feed helper
+      const drawCameraRegion = (startY: number, regionH: number, fullCover: boolean) => {
+        if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.videoHeight === 0) return;
+        const targetW = canvas.width;
+        const vRatio = video.videoWidth / video.videoHeight;
+        const cRatio = targetW / regionH;
 
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, startY, targetW, regionH);
+        ctx.clip();
+
+        let coverW: number;
+        let coverH: number;
+        if (vRatio > cRatio) {
+          coverH = regionH;
+          coverW = regionH * vRatio;
+        } else {
+          coverW = targetW;
+          coverH = targetW / vRatio;
+        }
+        const coverX = (targetW - coverW) / 2;
+        const coverY = startY + (regionH - coverH) / 2;
+
+        const paint = (dx: number, dy: number, dw: number, dh: number) => {
+          ctx.save();
+          if (mirror) {
+            ctx.translate(targetW, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(video, targetW - dw - dx, dy, dw, dh);
+          } else {
+            ctx.drawImage(video, dx, dy, dw, dh);
+          }
+          ctx.restore();
+        };
+
+        if (isLandscape && !fullCover) {
+          ctx.save();
+          try {
+            ctx.filter = 'blur(20px) brightness(0.32)';
+          } catch {}
+          paint(coverX, coverY, coverW, coverH);
+          ctx.restore();
+
+          let containW: number;
+          let containH: number;
+          if (vRatio > cRatio) {
+            containW = targetW;
+            containH = targetW / vRatio;
+          } else {
+            containH = regionH;
+            containW = regionH * vRatio;
+          }
+          paint((targetW - containW) / 2, startY + (regionH - containH) / 2, containW, containH);
+        } else {
+          paint(coverX, coverY, coverW, coverH);
+        }
+        ctx.restore();
+      };
+
+      // Draw camera first for overlay mode
+      drawCameraRegion(videoStartY, videoHeight, isOverlay);
+
+      // Overlay scrim for crisp text legibility on full camera
+      if (isOverlay) {
+        const scrim = ctx.createLinearGradient(0, 0, 0, textHeight + 60 * scale);
+        scrim.addColorStop(0, 'rgba(13, 13, 12, 0.78)');
+        scrim.addColorStop(0.7, 'rgba(13, 13, 12, 0.56)');
+        scrim.addColorStop(1, 'rgba(13, 13, 12, 0)');
+        ctx.fillStyle = scrim;
+        ctx.fillRect(0, 0, canvas.width, textHeight + 60 * scale);
+      }
+
+      // Eye-line reading guide
+      const eyeLineY = textHeight * 0.46;
       ctx.save();
-      // Clip text to top area
+      ctx.fillStyle = isOverlay ? 'rgba(243, 242, 238, 0.08)' : 'rgba(243, 242, 238, 0.055)';
+      ctx.fillRect(0, eyeLineY - lineHeight * 0.55, canvas.width, lineHeight * 1.1);
+      ctx.fillStyle = '#ef4444';
+      const marker = 6 * scale;
+      ctx.beginPath();
+      ctx.moveTo(16 * scale, eyeLineY - marker);
+      ctx.lineTo(16 * scale + marker * 1.35, eyeLineY);
+      ctx.lineTo(16 * scale, eyeLineY + marker);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // Teleprompter text
+      ctx.save();
       ctx.beginPath();
       ctx.rect(0, 0, canvas.width, textHeight);
       ctx.clip();
-      
+
+      const align = this.lastUsedAlign();
+      const maxTextWidth = Math.min(canvas.width - 96 * scale, 960 * scale);
+      const drawX = align === 'left' ? (canvas.width - maxTextWidth) / 2 : canvas.width / 2;
+
+      ctx.fillStyle = '#f3f2ee';
+      ctx.textAlign = align;
+      ctx.textBaseline = 'middle';
+      ctx.font = `600 ${effectiveFontSize}px Inter, sans-serif`;
+      if (isOverlay) {
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+        ctx.shadowBlur = 12 * scale;
+      }
+
+      let y = this.currentScrollY;
       for (const line of this.textLines) {
         if (y > -lineHeight && y < textHeight + lineHeight) {
-          ctx.fillText(line, canvas.width / 2, y);
+          ctx.fillText(line, drawX, y);
         }
         y += lineHeight;
       }
+      ctx.shadowBlur = 0;
+
+      if (!isOverlay) {
+        const fadeSize = Math.min(44 * scale, textHeight * 0.22);
+        const topFade = ctx.createLinearGradient(0, 0, 0, fadeSize);
+        topFade.addColorStop(0, '#0d0d0c');
+        topFade.addColorStop(1, 'rgba(13, 13, 12, 0)');
+        ctx.fillStyle = topFade;
+        ctx.fillRect(0, 0, canvas.width, fadeSize);
+
+        const bottomFade = ctx.createLinearGradient(0, textHeight - fadeSize, 0, textHeight);
+        bottomFade.addColorStop(0, 'rgba(13, 13, 12, 0)');
+        bottomFade.addColorStop(1, '#0d0d0c');
+        ctx.fillStyle = bottomFade;
+        ctx.fillRect(0, textHeight - fadeSize, canvas.width, fadeSize);
+      }
       ctx.restore();
 
-      if (this.recordingState() === 'recording') {
-        if (!this.isTongueTwister()) {
-          this.currentScrollY -= scrollSpeedPixels;
-          
-          const totalTextHeight = this.textLines.length * lineHeight;
-          const bottomOfTextY = this.currentScrollY + totalTextHeight;
-          if (!this.hasScriptEnded && bottomOfTextY < 0 && this.textLines.length > 0) {
-             this.hasScriptEnded = true;
-             this.stopTake();
-          }
-        }
+      if (!isOverlay) {
+        ctx.fillStyle = '#262522';
+        ctx.fillRect(0, textHeight - Math.max(1, scale), canvas.width, Math.max(1, scale));
       }
 
-      // Draw bottom area video
-      if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-        const targetWidth = canvas.width;
-        const targetHeight = videoHeight;
-        
-        const vRatio = video.videoWidth / video.videoHeight;
-        const cRatio = targetWidth / targetHeight;
-        
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, textHeight, targetWidth, targetHeight);
-        ctx.clip();
-
-        // 1. Calculate COVER dimensions (used for mobile OR background on laptop)
-        let coverWidth, coverHeight;
-        if (vRatio > cRatio) {
-          coverHeight = targetHeight;
-          coverWidth = targetHeight * vRatio;
-        } else {
-          coverWidth = targetWidth;
-          coverHeight = targetWidth / vRatio;
+      if (this.recordingState() === 'recording' && !this.isTongueTwister()) {
+        this.currentScrollY -= scrollStep;
+        const bottomOfTextY = this.currentScrollY + this.textLines.length * lineHeight;
+        if (!this.hasScriptEnded && bottomOfTextY < 0 && this.textLines.length > 0) {
+          this.hasScriptEnded = true;
+          this.stopTake();
+          return;
         }
-        
-        const coverOffsetX = (targetWidth - coverWidth) / 2;
-        const coverOffsetY = textHeight + (targetHeight - coverHeight) / 2;
-
-        if (isLandscape) {
-          // LAPTOP: Draw blurred cover background, then contain on top
-          
-          // Draw blurred background
-          ctx.save();
-          ctx.filter = 'blur(20px) brightness(0.4)';
-          // Flip background so it matches foreground
-          ctx.translate(targetWidth, 0);
-          ctx.scale(-1, 1);
-          const mirroredCoverOffsetX = targetWidth - coverWidth - coverOffsetX;
-          ctx.drawImage(video, mirroredCoverOffsetX, coverOffsetY, coverWidth, coverHeight);
-          ctx.restore();
-
-          // Calculate CONTAIN dimensions
-          let containWidth, containHeight;
-          if (vRatio > cRatio) {
-            containWidth = targetWidth;
-            containHeight = targetWidth / vRatio;
-          } else {
-            containHeight = targetHeight;
-            containWidth = targetHeight * vRatio;
-          }
-          
-          const containOffsetX = (targetWidth - containWidth) / 2;
-          const containOffsetY = textHeight + (targetHeight - containHeight) / 2;
-          
-          // Draw un-cropped video in foreground
-          ctx.translate(targetWidth, 0);
-          ctx.scale(-1, 1);
-          const mirroredContainOffsetX = targetWidth - containWidth - containOffsetX;
-          ctx.drawImage(video, mirroredContainOffsetX, containOffsetY, containWidth, containHeight);
-        } else {
-          // MOBILE: Standard Cover
-          ctx.translate(targetWidth, 0);
-          ctx.scale(-1, 1);
-          const mirroredCoverOffsetX = targetWidth - coverWidth - coverOffsetX;
-          ctx.drawImage(video, mirroredCoverOffsetX, coverOffsetY, coverWidth, coverHeight);
-        }
-        
-        ctx.restore();
       }
 
       this.animationFrameId = requestAnimationFrame(draw);
     };
-    draw();
+
+    this.animationFrameId = requestAnimationFrame(draw);
   }
 
-  private stopCanvasLoop() {
+  private stopCanvasLoop(): void {
     if (this.animationFrameId !== null) {
       cancelAnimationFrame(this.animationFrameId);
       this.animationFrameId = null;
     }
   }
 
-  private stopCamera() {
+  private stopCamera(): void {
     if (this.mediaStream) {
-      this.mediaStream.getTracks().forEach(track => track.stop());
+      this.mediaStream.getTracks().forEach((track) => track.stop());
       this.mediaStream = null;
     }
   }
 
-  startSpeechRecognition() {
-    if (this.isTongueTwister()) {
-      const baseWords = this.tongueTwisterText().toLowerCase().replace(/[^\w\s']/g, '').split(/\s+/).filter(w => w);
-      this.expectedWords = [...baseWords, ...baseWords, ...baseWords, ...baseWords];
-    } else {
-      this.expectedWords = this.scriptText().toLowerCase().replace(/[^\w\s']/g, '').split(/\s+/).filter(w => w);
+  // ---- Transcript & Word-Level Diff Comparison ----
+
+  private normalizeWord(raw: string): string {
+    return raw
+      .replace(/[\u2018\u2019]/g, "'")
+      .toLowerCase()
+      .replace(/[^\w']/g, '');
+  }
+
+  private tokenizeDisplay(text: string): { display: string; norm: string }[] {
+    return text
+      .split(/\s+/)
+      .map((display) => ({ display, norm: this.normalizeWord(display) }))
+      .filter((token) => token.norm.length > 0);
+  }
+
+  computeWordDiff(originalText: string, spokenText: string): ComparisonResult {
+    const orig = this.tokenizeDisplay(originalText);
+    const spk = this.tokenizeDisplay(spokenText);
+
+    if (!orig.length && !spk.length) {
+      return {
+        inlineTokens: [],
+        originalTokens: [],
+        spokenTokens: [],
+        matched: 0,
+        missed: 0,
+        extra: 0,
+        totalOriginal: 0,
+      };
     }
+
+    const m = orig.length;
+    const n = spk.length;
+    const inlineTokens: DiffToken[] = [];
+    const originalTokens: DiffToken[] = [];
+    const spokenTokens: DiffToken[] = [];
+    let matched = 0;
+    let missed = 0;
+    let extra = 0;
+
+    if (m * n <= 250000) {
+      // Exact LCS diff for crisp, accurate comparison
+      const stride = n + 1;
+      const dp = new Uint16Array((m + 1) * stride);
+
+      for (let i = m - 1; i >= 0; i--) {
+        for (let j = n - 1; j >= 0; j--) {
+          if (orig[i].norm === spk[j].norm) {
+            dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)] + 1;
+          } else {
+            const down = dp[(i + 1) * stride + j];
+            const right = dp[i * stride + (j + 1)];
+            dp[i * stride + j] = down >= right ? down : right;
+          }
+        }
+      }
+
+      let i = 0;
+      let j = 0;
+      while (i < m && j < n) {
+        if (orig[i].norm === spk[j].norm) {
+          inlineTokens.push({ word: orig[i].display, status: 'match' });
+          originalTokens.push({ word: orig[i].display, status: 'match' });
+          spokenTokens.push({ word: spk[j].display, status: 'match' });
+          matched++;
+          i++;
+          j++;
+        } else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) {
+          inlineTokens.push({ word: orig[i].display, status: 'missed' });
+          originalTokens.push({ word: orig[i].display, status: 'missed' });
+          missed++;
+          i++;
+        } else {
+          inlineTokens.push({ word: spk[j].display, status: 'extra' });
+          spokenTokens.push({ word: spk[j].display, status: 'extra' });
+          extra++;
+          j++;
+        }
+      }
+      while (i < m) {
+        inlineTokens.push({ word: orig[i].display, status: 'missed' });
+        originalTokens.push({ word: orig[i].display, status: 'missed' });
+        missed++;
+        i++;
+      }
+      while (j < n) {
+        inlineTokens.push({ word: spk[j].display, status: 'extra' });
+        spokenTokens.push({ word: spk[j].display, status: 'extra' });
+        extra++;
+        j++;
+      }
+    } else {
+      // Fast linear fallback for very large scripts
+      let j = 0;
+      for (let i = 0; i < m; i++) {
+        let foundAt = -1;
+        for (let k = j; k < Math.min(j + 12, n); k++) {
+          if (orig[i].norm === spk[k].norm) {
+            foundAt = k;
+            break;
+          }
+        }
+        if (foundAt !== -1) {
+          for (let k = j; k < foundAt; k++) {
+            inlineTokens.push({ word: spk[k].display, status: 'extra' });
+            spokenTokens.push({ word: spk[k].display, status: 'extra' });
+            extra++;
+          }
+          inlineTokens.push({ word: orig[i].display, status: 'match' });
+          originalTokens.push({ word: orig[i].display, status: 'match' });
+          spokenTokens.push({ word: spk[foundAt].display, status: 'match' });
+          matched++;
+          j = foundAt + 1;
+        } else {
+          inlineTokens.push({ word: orig[i].display, status: 'missed' });
+          originalTokens.push({ word: orig[i].display, status: 'missed' });
+          missed++;
+        }
+      }
+      while (j < n) {
+        inlineTokens.push({ word: spk[j].display, status: 'extra' });
+        spokenTokens.push({ word: spk[j].display, status: 'extra' });
+        extra++;
+        j++;
+      }
+    }
+
+    return {
+      inlineTokens,
+      originalTokens,
+      spokenTokens,
+      matched,
+      missed,
+      extra,
+      totalOriginal: m,
+    };
+  }
+
+  private flushInterimToFinal(): void {
+    const trimmed = this.currentInterimRaw.trim();
+    if (trimmed) {
+      this.finalTranscriptSegments.push(trimmed);
+      this.currentInterimRaw = '';
+    }
+  }
+
+  private finalizeTranscript(): void {
+    if (this.hasFinalizedTranscript) return;
+    this.hasFinalizedTranscript = true;
+    this.flushInterimToFinal();
+    let full = this.finalTranscriptSegments.join(' ').replace(/\s+/g, ' ').trim();
+    if (this.voiceStopEnabled()) {
+      full = full
+        .replace(/\b(video recording stop|recording stop|stop the recording|stop recording)\b[.!?]*\s*$/i, '')
+        .trim();
+    }
+    this.recordedTranscript.set(full);
+  }
+
+  // ---- Speech Recognition ----
+
+  private startSpeechRecognition(): void {
+    const clean = (str: string) =>
+      str
+        .split(/\s+/)
+        .map((w) => this.normalizeWord(w))
+        .filter(Boolean);
+
+    if (this.isTongueTwister()) {
+      const base = clean(this.tongueTwisterText());
+      this.expectedWords = [...base, ...base, ...base, ...base];
+    } else {
+      this.expectedWords = clean(this.activePromptText());
+    }
+
     this.maxSpeechScore.set(this.expectedWords.length);
     this.speechScore.set(0);
     this.lastFinalScore = 0;
     this.lastFinalScriptIndex = 0;
 
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      console.warn('Speech Recognition not supported');
+      this.speechSupported.set(false);
       return;
     }
 
-    if (this.recognition) {
-        try { this.recognition.stop(); } catch(e) {}
-    }
-
+    this.stopSpeechRecognition();
     this.recognition = new SpeechRecognition();
     this.recognition.continuous = true;
     this.recognition.interimResults = true;
     this.recognition.lang = 'en-US';
 
     this.recognition.onresult = (event: any) => {
-        let currentInterimScore = 0;
-        let currentInterimScriptIdx = this.lastFinalScriptIndex;
-        let currentInterimTranscript = '';
+      let currentInterimScore = 0;
+      let currentInterimScriptIdx = this.lastFinalScriptIndex;
+      let currentInterimTranscript = '';
+      let combinedCommandCheck = '';
 
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
-            const transcript = event.results[i][0].transcript;
-            const spoken = transcript.toLowerCase().replace(/[^\w\s']/g, '').split(/\s+/).filter((w: string) => w);
-            
-            let matchCount = 0;
-            let pIdx = currentInterimScriptIdx;
-            
-            for (const word of spoken) {
-                // look ahead
-                for (let j = pIdx; j < Math.min(pIdx + 15, this.expectedWords.length); j++) {
-                    if (this.expectedWords[j] === word) {
-                        matchCount++;
-                        pIdx = j + 1;
-                        break;
-                    }
-                }
-            }
+      for (let i = event.resultIndex; i < event.results.length; ++i) {
+        const transcript: string = event.results[i][0].transcript;
+        combinedCommandCheck += ` ${transcript}`;
+        const spoken = clean(transcript);
 
-            if (event.results[i].isFinal) {
-                this.lastFinalScore += matchCount;
-                this.lastFinalScriptIndex = pIdx;
-                currentInterimScriptIdx = pIdx;
-            } else {
-                currentInterimScore += matchCount;
-                currentInterimTranscript += transcript;
+        let matchCount = 0;
+        let pIdx = currentInterimScriptIdx;
+        const limit = this.isTongueTwister() ? 6 : 15;
+        for (const word of spoken) {
+          for (let j = pIdx; j < Math.min(pIdx + limit, this.expectedWords.length); j++) {
+            if (this.expectedWords[j] === word) {
+              matchCount++;
+              pIdx = j + 1;
+              break;
             }
-        }
-        
-        this.liveTranscript.set(currentInterimTranscript);
-        const transcriptLower = currentInterimTranscript.toLowerCase();
-        
-        // Voice Command: elegant stop with "video recording stop"
-        if (transcriptLower.includes('video recording stop') || 
-            transcriptLower.includes('recording stop') || 
-            transcriptLower.includes('stop recording') ||
-            transcriptLower.includes('stop the recording')) {
-            if (!this.hasScriptEnded) {
-                this.hasScriptEnded = true;
-                this.stopTake();
-            }
+          }
         }
 
-        const total = this.lastFinalScore + currentInterimScore;
-        const finalCalculatedScore = Math.min(total, this.maxSpeechScore());
-        this.speechScore.set(finalCalculatedScore);
+        if (event.results[i].isFinal) {
+          this.lastFinalScore += matchCount;
+          this.lastFinalScriptIndex = pIdx;
+          currentInterimScriptIdx = pIdx;
+          if (transcript.trim()) {
+            this.finalTranscriptSegments.push(transcript.trim());
+          }
+        } else {
+          currentInterimScore += matchCount;
+          currentInterimTranscript += transcript;
+        }
+      }
+
+      this.currentInterimRaw = currentInterimTranscript.trim();
+      this.liveTranscript.set(this.currentInterimRaw);
+
+      if (this.voiceStopEnabled()) {
+        const normalized = combinedCommandCheck.toLowerCase();
+        if (
+          normalized.includes('video recording stop') ||
+          normalized.includes('recording stop') ||
+          normalized.includes('stop recording') ||
+          normalized.includes('stop the recording')
+        ) {
+          if (!this.hasScriptEnded) {
+            this.hasScriptEnded = true;
+            this.stopTake();
+            return;
+          }
+        }
+      }
+
+      this.speechScore.set(Math.min(this.lastFinalScore + currentInterimScore, this.maxSpeechScore()));
     };
 
     this.recognition.onend = () => {
-        if (this.recordingState() === 'recording') {
-            try { this.recognition.start(); } catch(e) {}
-        }
+      this.flushInterimToFinal();
+      if (this.recordingState() === 'recording') {
+        try {
+          this.recognition?.start();
+        } catch {}
+      }
     };
 
     try {
-        this.recognition.start();
-    } catch(e) {
-        console.error('Failed to start speech recognition', e);
-    }
+      this.recognition.start();
+    } catch {}
   }
 
-  stopSpeechRecognition() {
-      if (this.recognition) {
-          this.recognition.onend = null;
-          try { this.recognition.stop(); } catch(e) {}
-          this.recognition = null;
-      }
+  private stopSpeechRecognition(): void {
+    if (this.recognition) {
+      this.recognition.onend = null;
+      this.recognition.onresult = null;
+      try {
+        this.recognition.stop();
+      } catch {}
+      this.recognition = null;
+    }
   }
 }

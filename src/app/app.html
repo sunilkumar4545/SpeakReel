@@ -1,123 +1,505 @@
-<div class="global-bg" [style.background-image]="'url(&quot;' + bgImages[currentBgIndex()] + '&quot;)'"></div>
-<div class="app-container">
-  <!-- HEADER -->
-  <header class="navbar">
-    <h1>SpeakReel</h1>
-    <p class="subtitle">Zero-budget Teleprompter & Recording</p>
+<div class="app-frame">
+  <!-- COMPACT HEADER BAR -->
+  <header class="topbar">
+    <button type="button" class="brand" (click)="mode() === 'preview' ? goHome() : null">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none">
+          <circle cx="10.5" cy="12" r="4.6" stroke="currentColor" stroke-width="1.9" />
+          <circle cx="18" cy="7" r="2.2" fill="#d93025" />
+        </svg>
+      </span>
+      <h1 class="brand-name">SpeakReel</h1>
+      <span class="brand-sep" aria-hidden="true">/</span>
+      <span class="brand-sub">Teleprompter &amp; Camera</span>
+    </button>
+
+    <div class="topbar-actions">
+      <button
+        type="button"
+        class="icon-btn"
+        (click)="toggleTheme()"
+        [title]="theme() === 'light' ? 'Switch to dark mode' : 'Switch to light mode'"
+        [attr.aria-label]="theme() === 'light' ? 'Switch to dark mode' : 'Switch to light mode'"
+      >
+        @if (theme() === 'light') {
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+        } @else {
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+        }
+      </button>
+    </div>
   </header>
 
-  <main class="content">
-    
-    <!-- INPUT MODE -->
-    <div class="panel input-panel" *ngIf="mode() === 'input'">
-      <!-- Left Side: Custom Script -->
-      <div class="input-panel-left">
-        <div class="form-group">
-          <label for="scriptText">Your Script:</label>
-          <textarea id="scriptText" class="form-control" rows="10" 
-            [ngModel]="scriptText()" (ngModelChange)="scriptText.set($event)"></textarea>
-        </div>
-        
-        <div class="settings-row">
-          <div class="form-group range-group">
-            <label for="fontSize">Font Size ({{fontSize()}}px)</label>
-            <input type="range" id="fontSize" min="20" max="80" step="1" 
-                   [ngModel]="fontSize()" (ngModelChange)="fontSize.set($event)">
-          </div>
-          
-          <div class="form-group range-group">
-            <label for="scrollSpeed">Scroll Speed ({{scrollSpeed()}})</label>
-            <input type="range" id="scrollSpeed" min="0.5" max="10" step="0.5" 
-                   [ngModel]="scrollSpeed()" (ngModelChange)="scrollSpeed.set($event)">
-          </div>
-        </div>
-        
-        <button class="btn btn-primary btn-large" (click)="startCustomTake()">Start Custom Take</button>
-      </div>
-
-      <div class="vertical-divider-or">
-        <span>OR</span>
-      </div>
-
-      <!-- Right Side: Challenge -->
-      <div class="input-panel-right">
-        <div class="challenge-section">
-          <h3>Tongue Twister Challenge</h3>
-          <p>Test your clarity & speed with a random tongue twister! We'll auto-set the text and start.</p>
-          <button class="btn btn-secondary btn-large" (click)="startTongueTwister()">Twist My Tongue</button>
-        </div>
-      </div>
+  @if (errorMessage()) {
+    <div class="alert-bar" role="alert">
+      <span>{{ errorMessage() }}</span>
+      <button type="button" class="btn-ghost" (click)="dismissError()">Dismiss</button>
     </div>
+  }
 
-    <!-- RECORDING MODE -->
-    <div class="recording-panel full-screen-mode" *ngIf="mode() === 'recording'">
-      <div class="recording-container">
-        <!-- Hidden video element for webcam -->
-        <video #cameraVideo class="hidden"></video>
-        
-        <!-- Visible canvas for composed layout -->
-        <canvas #mergedCanvas class="recording-canvas"></canvas>
-        
-        <!-- COUNTDOWN OVERLAY -->
-        <div class="countdown-overlay" *ngIf="recordingState() === 'countdown'">
-          <span>{{ countdown() }}</span>
+  <main class="workspace">
+    <!-- ==================== INPUT WORKBENCH ==================== -->
+    @if (mode() === 'input') {
+      <div class="workbench">
+        <!-- LEFT: SCRIPT STUDIO -->
+        <section class="surface script-studio">
+          <div class="panel-head">
+            <div>
+              <h2>Script Studio</h2>
+              <p class="muted">Auto-saved locally · Read directly near your camera lens</p>
+            </div>
+            <div class="head-meta">
+              <span class="saved-indicator">
+                <span class="saved-dot"></span> Saved
+              </span>
+            </div>
+          </div>
+
+          <!-- SCRIPT TOOLBAR -->
+          <div class="toolbar">
+            <div class="template-row">
+              @for (tpl of templates; track tpl.id) {
+                <button type="button" class="tpl-btn" (click)="applyTemplate(tpl.id)">
+                  {{ tpl.label }}
+                </button>
+              }
+            </div>
+            <div class="tool-actions">
+              <label class="btn-ghost file-trigger" title="Import .txt or .md script">
+                <input type="file" accept=".txt,.md,text/plain" class="hidden" (change)="importScriptFile($event)" />
+                Import
+              </label>
+              <button type="button" class="btn-ghost" (click)="splitIntoLines()" title="Break sentences onto separate lines">
+                Split Lines
+              </button>
+              <button type="button" class="btn-ghost" (click)="copyText(scriptText(), 'script')">
+                {{ copiedScript() ? 'Copied' : 'Copy' }}
+              </button>
+              <button type="button" class="btn-ghost" (click)="clearScript()">Clear</button>
+            </div>
+          </div>
+
+          <!-- EDITOR -->
+          <textarea
+            id="scriptText"
+            class="editor"
+            rows="7"
+            placeholder="Write or paste your script here..."
+            [ngModel]="scriptText()"
+            (ngModelChange)="onScriptChange($event)"
+          ></textarea>
+
+          <!-- STATS FOOTER -->
+          <div class="editor-stats mono">
+            <span>{{ wordCount() }} words</span>
+            <span>·</span>
+            <span>{{ sentenceCount() }} sentences</span>
+            <span>·</span>
+            <span>{{ charCount() }} chars</span>
+            <span class="stats-right">{{ estimatedReadTime() }} read time</span>
+          </div>
+
+          <!-- MINI LIVE TELEPROMPTER PREVIEW -->
+          <div class="monitor-wrap">
+            <div class="monitor-bar">
+              <span class="monitor-label">Teleprompter Preview</span>
+              <button type="button" class="btn-ghost btn-xs" (click)="togglePreviewScroll()">
+                {{ previewScrolling() ? 'Stop' : 'Test Scroll' }}
+              </button>
+            </div>
+            <div class="monitor-screen" [class.align-left]="textAlign() === 'left'">
+              <div class="monitor-eyeline" aria-hidden="true"></div>
+              <div
+                class="monitor-text"
+                [style.font-size.px]="previewFontSizePx()"
+                [style.transform]="previewTransform()"
+              >
+                @for (line of previewLines(); track $index) {
+                  <p>{{ line }}</p>
+                }
+              </div>
+            </div>
+          </div>
+
+          <!-- SETTINGS CONSOLE -->
+          <div class="console">
+            <div class="console-sliders">
+              <label class="slider-block" for="fontSize">
+                <span class="slider-meta">
+                  <span>Font Size</span>
+                  <span class="mono">{{ fontSize() }}px</span>
+                </span>
+                <input
+                  type="range"
+                  id="fontSize"
+                  min="20"
+                  max="80"
+                  step="1"
+                  [ngModel]="fontSize()"
+                  (ngModelChange)="updateFontSize(+$event)"
+                />
+              </label>
+
+              <label class="slider-block" for="scrollSpeed">
+                <span class="slider-meta">
+                  <span>Scroll Speed</span>
+                  <span class="mono">{{ scrollSpeed() }}×</span>
+                </span>
+                <input
+                  type="range"
+                  id="scrollSpeed"
+                  min="0.5"
+                  max="10"
+                  step="0.5"
+                  [ngModel]="scrollSpeed()"
+                  (ngModelChange)="updateScrollSpeed(+$event)"
+                />
+              </label>
+            </div>
+
+            <div class="console-options">
+              <div class="opt-item">
+                <span class="opt-label">Layout</span>
+                <div class="seg">
+                  <button type="button" [class.active]="cameraLayout() === 'split'" (click)="setCameraLayout('split')">Split</button>
+                  <button type="button" [class.active]="cameraLayout() === 'overlay'" (click)="setCameraLayout('overlay')">Overlay</button>
+                </div>
+              </div>
+
+              <div class="opt-item">
+                <span class="opt-label">Align</span>
+                <div class="seg">
+                  <button type="button" [class.active]="textAlign() === 'center'" (click)="setTextAlign('center')">Center</button>
+                  <button type="button" [class.active]="textAlign() === 'left'" (click)="setTextAlign('left')">Left</button>
+                </div>
+              </div>
+
+              <div class="opt-item">
+                <span class="opt-label">Timer</span>
+                <div class="seg mono">
+                  <button type="button" [class.active]="countdownDuration() === 0" (click)="setCountdownDuration(0)">Off</button>
+                  <button type="button" [class.active]="countdownDuration() === 3" (click)="setCountdownDuration(3)">3s</button>
+                  <button type="button" [class.active]="countdownDuration() === 5" (click)="setCountdownDuration(5)">5s</button>
+                </div>
+              </div>
+
+              <div class="opt-toggles">
+                <button type="button" class="chip-toggle" [class.active]="mirrorCamera()" (click)="toggleMirrorCamera()">
+                  Mirror
+                </button>
+                <button type="button" class="chip-toggle" [class.active]="voiceStopEnabled()" (click)="toggleVoiceStop()" title="Say 'stop recording' to end take">
+                  Voice Stop
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <button type="button" class="btn btn-primary btn-lg" (click)="startCustomTake()">
+            <span class="btn-tally-dot" aria-hidden="true"></span>
+            Start Recording
+          </button>
+        </section>
+
+        <!-- RIGHT: TONGUE TWISTERS -->
+        <aside class="surface twister-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Tongue Twisters</h2>
+              <p class="muted">Clarity drills · 4× repetition</p>
+            </div>
+            <span class="tag mono">{{ filteredTwisters().length }}</span>
+          </div>
+
+          <div class="tab-bar" role="group" aria-label="Filter by difficulty">
+            @for (diff of difficulties; track diff) {
+              <button
+                type="button"
+                class="tab-btn"
+                [class.active]="selectedDifficulty() === diff"
+                (click)="setDifficulty(diff)"
+              >
+                {{ diff }}
+              </button>
+            }
+          </div>
+
+          <div class="twister-box">
+            <div class="twister-meta">
+              <span class="tag" [class]="difficultyTagClass(selectedTwister().difficulty)">
+                {{ selectedTwister().difficulty }}
+              </span>
+              <span class="tag">{{ selectedTwister().category }}</span>
+              <span class="mono twister-pace">{{ selectedTwister().recommendedSpeed }}× pace</span>
+            </div>
+            <h3 class="twister-title">{{ selectedTwister().title }}</h3>
+            <p class="twister-quote">“{{ selectedTwister().text }}”</p>
+            <div class="twister-utils">
+              <button type="button" class="btn btn-outline btn-sm" (click)="pickRandomTwister(true)">
+                Shuffle
+              </button>
+              <button type="button" class="btn-ghost" (click)="copyText(selectedTwister().text, 'twister')">
+                {{ copiedTwister() ? 'Copied' : 'Copy' }}
+              </button>
+              <button type="button" class="btn-ghost" (click)="sendTwisterToStudio()">
+                Edit in Studio
+              </button>
+            </div>
+          </div>
+
+          <button type="button" class="btn btn-outline btn-lg twister-cta" (click)="startTongueTwister()">
+            Start Challenge (4×)
+          </button>
+
+          <div class="panel-foot">
+            <p class="foot-note">
+              @if (speechSupported()) {
+                Live word-match scoring runs locally during your take.
+              } @else {
+                Speech scoring requires Chrome or Edge. Recording still works normally.
+              }
+            </p>
+          </div>
+        </aside>
+      </div>
+    }
+
+    <!-- ==================== RECORDING STAGE ==================== -->
+    @if (mode() === 'recording') {
+      <section class="recorder-stage" aria-label="Recording studio">
+        <video #cameraVideo class="hidden" playsinline autoplay muted></video>
+        <canvas #mergedCanvas class="recorder-canvas"></canvas>
+
+        <div class="hud-top">
+          <div class="hud-group">
+            <span class="hud-pill" [class]="'state-' + recordingState()">
+              @if (recordingState() === 'recording') {
+                <span class="tally-dot"></span> REC
+              } @else if (recordingState() === 'paused') {
+                PAUSED
+              } @else {
+                READY
+              }
+            </span>
+            <span class="hud-pill mono">{{ formattedDuration() }}</span>
+          </div>
+
+          <div class="hud-group">
+            @if (maxSpeechScore() > 0) {
+              <span class="hud-pill mono">{{ speechScore() }}/{{ maxSpeechScore() }} · {{ scorePercentage() }}%</span>
+            }
+            @if (voiceStopEnabled()) {
+              <span class="hud-pill hud-hint">Say “stop recording”</span>
+            }
+          </div>
         </div>
 
-        <div class="recording-controls">
-          <div class="recording-indicator" *ngIf="recordingState() === 'recording'">
-            <span class="pulse-dot"></span> Recording
+        @if (recordingState() === 'countdown') {
+          <div class="countdown-layer" aria-live="assertive">
+            <div class="countdown-ring"></div>
+            <span class="countdown-num mono">{{ countdown() }}</span>
           </div>
-          <div class="recording-indicator paused" *ngIf="recordingState() === 'paused'">
-            Paused
-          </div>
-          <div class="recording-indicator getting-ready" *ngIf="recordingState() === 'countdown'">
-            Get Ready
-          </div>
+        }
 
-          <div class="score-indicator" *ngIf="maxSpeechScore() > 0">
-            <span class="score-icon">🎯</span> {{ speechScore() }} / {{ maxSpeechScore() }} Match
-          </div>
+        <div class="hud-bottom">
+          @if (liveTranscript() && recordingState() === 'recording') {
+            <div class="transcript-bar" aria-live="polite">
+              “…{{ liveTranscript() }}”
+            </div>
+          }
 
-          <div class="live-transcript" *ngIf="liveTranscript() && recordingState() === 'recording'">
-            🎤 "...{{ liveTranscript() }}"
-          </div>
-          
-          <div class="action-buttons">
-            <button class="btn btn-secondary" (click)="goHome()">Exit</button>
-            <button class="btn btn-secondary" (click)="togglePause()" [disabled]="recordingState() === 'countdown'">
+          <div class="dock">
+            <button type="button" class="dock-btn" (click)="goHome()">Exit</button>
+            <button
+              type="button"
+              class="dock-btn"
+              (click)="togglePause()"
+              [disabled]="recordingState() === 'countdown'"
+            >
               {{ recordingState() === 'paused' ? 'Resume' : 'Pause' }}
             </button>
-            <button class="btn btn-warning" (click)="restartTake()">Retake</button>
-            <button class="btn btn-danger" (click)="stopTake()" [disabled]="recordingState() === 'countdown'">Stop</button>
+            <button type="button" class="dock-btn" (click)="restartTake()">Retake</button>
+            <button
+              type="button"
+              class="btn btn-record btn-sm"
+              (click)="stopTake()"
+              [disabled]="recordingState() === 'countdown'"
+            >
+              Stop
+            </button>
+          </div>
+          <span class="kbd-hint mono">Space pause · Esc exit</span>
+        </div>
+      </section>
+    }
+
+    <!-- ==================== PREVIEW & EXPORT ==================== -->
+    @if (mode() === 'preview') {
+      <div class="preview-head">
+        <span class="tag">{{ isTongueTwister() ? 'Tongue Twister · ' + tongueTwisterTitle() : 'Custom Script' }}</span>
+        <h2>Take Review</h2>
+      </div>
+
+      <div class="preview-grid">
+        <div class="surface video-card">
+          <div class="video-frame">
+            @if (videoUrl()) {
+              <video [src]="videoUrl()" controls playsinline class="preview-video"></video>
+            }
+          </div>
+          <div class="preview-actions">
+            <button type="button" class="btn btn-outline" (click)="goHome()">Back to Studio</button>
+            <button type="button" class="btn btn-outline" (click)="retake()">New Take</button>
+            @if (videoUrl()) {
+              <a [href]="videoUrl()" download="speakreel-take.webm" class="btn btn-primary">
+                Download WebM
+              </a>
+            }
           </div>
         </div>
-      </div>
-    </div>
 
-    <!-- PREVIEW MODE -->
-    <div class="panel preview-panel" *ngIf="mode() === 'preview'">
-      <h2>Review Your Take</h2>
-      <div class="take-score" *ngIf="maxSpeechScore() > 0">
-        <p>Reading Accuracy: <strong>{{ scorePercentage }}%</strong> ({{ speechScore() }}/{{ maxSpeechScore() }} words)</p>
-      </div>
-      
-      <div class="preview-script-box">
-        <h3>{{ isTongueTwister() ? 'Tongue Twister' : 'Your Script' }}</h3>
-        <p>{{ isTongueTwister() ? tongueTwisterText() : scriptText() }}</p>
+        <aside class="preview-side">
+          @if (displayTotalCount() > 0) {
+            <div class="surface score-card">
+              <div class="ring-wrap" [class]="'tone-' + accuracyTone()">
+                <svg viewBox="0 0 124 124" class="accuracy-ring" aria-hidden="true">
+                  <circle class="ring-track" cx="62" cy="62" r="52" />
+                  <circle
+                    class="ring-fill"
+                    cx="62"
+                    cy="62"
+                    r="52"
+                    [attr.stroke-dasharray]="ringCircumference"
+                    [attr.stroke-dashoffset]="ringDashOffset()"
+                  />
+                </svg>
+                <div class="ring-center">
+                  <strong class="mono">{{ scorePercentage() }}%</strong>
+                  <span>Match</span>
+                </div>
+              </div>
+              <div class="score-info">
+                <h3>{{ accuracyLabel() }}</h3>
+                <p class="mono muted">{{ displayMatchedCount() }} / {{ displayTotalCount() }} words</p>
+                <div class="score-tags mono">
+                  <span class="tag">{{ formattedDuration() }}</span>
+                  <span class="tag">{{ lastUsedLayout() }}</span>
+                  <span class="tag">{{ lastUsedSpeed() }}×</span>
+                </div>
+              </div>
+            </div>
+          }
+
+          @if (recordedTranscript()) {
+            <div class="surface breakdown-card">
+              <div class="breakdown-row">
+                <span class="b-label"><span class="legend-dot dot-match"></span>Matched</span>
+                <strong class="mono">{{ comparison().matched }}</strong>
+              </div>
+              <div class="breakdown-row">
+                <span class="b-label"><span class="legend-dot dot-missed"></span>Missed / Skipped</span>
+                <strong class="mono">{{ comparison().missed }}</strong>
+              </div>
+              <div class="breakdown-row">
+                <span class="b-label"><span class="legend-dot dot-extra"></span>Extra / Different</span>
+                <strong class="mono">{{ comparison().extra }}</strong>
+              </div>
+            </div>
+          }
+
+          <div class="surface prompt-card">
+            <h3>{{ isTongueTwister() ? tongueTwisterTitle() : 'Script Used' }}</h3>
+            <p class="prompt-body">{{ isTongueTwister() ? tongueTwisterText() : scriptText() }}</p>
+          </div>
+        </aside>
       </div>
 
-      <div class="preview-container">
-        <video *ngIf="videoUrl()" [src]="videoUrl()" controls class="preview-video"></video>
-      </div>
-      
-      <div class="action-buttons">
-        <button class="btn btn-secondary" (click)="goHome()">Home / Settings</button>
-        <button class="btn btn-warning" (click)="retake()">New Take</button>
-        <a *ngIf="videoUrl()" [href]="videoUrl()" download="speakreel-take.webm" class="btn btn-success">
-          Download HD Video
-        </a>
-      </div>
-    </div>
+      <!-- SCRIPT COMPARISON SECTION -->
+      <section class="surface compare-card" aria-label="Script comparison">
+        <div class="compare-head">
+          <div>
+            <h3>Script Comparison</h3>
+            <p class="muted">Compare what you actually read against your original script</p>
+          </div>
+          <div class="compare-actions">
+            <div class="seg">
+              <button
+                type="button"
+                [class.active]="compareView() === 'inline'"
+                (click)="compareView.set('inline')"
+              >
+                Compare
+              </button>
+              <button
+                type="button"
+                [class.active]="compareView() === 'side-by-side'"
+                (click)="compareView.set('side-by-side')"
+              >
+                Side by Side
+              </button>
+            </div>
+            @if (recordedTranscript()) {
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                (click)="copyText(recordedTranscript(), 'transcript')"
+              >
+                {{ copiedTranscript() ? 'Copied' : 'Copy Read Text' }}
+              </button>
+            }
+          </div>
+        </div>
 
+        @if (!recordedTranscript()) {
+          <div class="compare-empty">
+            <p>No spoken transcript was captured for this take.</p>
+            <p class="muted">
+              @if (!speechSupported()) {
+                Speech recognition isn't available in this browser — try Chrome or Edge to enable script comparison.
+              } @else {
+                Check that your microphone was unmuted and speak clearly during recording.
+              }
+            </p>
+          </div>
+        } @else {
+          <div class="compare-legend mono">
+            <span class="legend-item"><span class="legend-dot dot-match"></span>{{ comparison().matched }} matched</span>
+            <span class="legend-item"><span class="legend-dot dot-missed"></span>{{ comparison().missed }} missed</span>
+            <span class="legend-item"><span class="legend-dot dot-extra"></span>{{ comparison().extra }} extra / different</span>
+          </div>
+
+          @if (compareView() === 'inline') {
+            <div class="diff-flow">
+              @for (tok of comparison().inlineTokens; track $index) {
+                <span class="diff-word" [class]="'w-' + tok.status">{{ tok.word }}</span>
+              }
+            </div>
+          } @else {
+            <div class="compare-cols">
+              <div class="compare-col">
+                <div class="col-head">Original Script</div>
+                <div class="diff-flow">
+                  @for (tok of comparison().originalTokens; track $index) {
+                    <span class="diff-word" [class]="'w-' + tok.status">{{ tok.word }}</span>
+                  }
+                </div>
+              </div>
+              <div class="compare-col">
+                <div class="col-head">What You Read</div>
+                <div class="diff-flow">
+                  @for (tok of comparison().spokenTokens; track $index) {
+                    <span class="diff-word" [class]="'w-' + tok.status">{{ tok.word }}</span>
+                  }
+                </div>
+              </div>
+            </div>
+          }
+        }
+      </section>
+    }
   </main>
 </div>
